@@ -315,6 +315,7 @@ pub enum Act {
     CopyCode,
     Day(Date),
     Forecast(usize),
+    InspectLoad(Option<i64>),
     Month,
     EventDelete(usize),
     Field(Field),
@@ -621,6 +622,8 @@ pub struct State {
     pub jumps: Vec<Group>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
+    /// 缓存 Windows 开始菜单的固定项。
+    pub windows_start_pins: StartPins,
     /// The same pins as Windows keeps them.
     pub shortcuts: Vec<smooth_core::tasks::Shortcut>,
     pub icons: RefCell<HashMap<String, Option<Rc<Bitmap>>>>,
@@ -659,6 +662,8 @@ pub struct State {
     /// Those to choose from, as they were when somebody last wanted to.
     pub adapters: Vec<os::stats::Adapter>,
     pub top: Vec<os::stats::Process>,
+    pub argus: Option<crate::argus::Snapshot>,
+    pub load_at: Option<i64>,
 
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
@@ -837,6 +842,7 @@ impl State {
             jumps: vec![],
             order: vec![],
             taskbar_pins: vec![],
+            windows_start_pins: StartPins::default(),
             shortcuts: vec![],
             icons: Default::default(),
             wanted: Default::default(),
@@ -865,6 +871,8 @@ impl State {
             traffic: Default::default(),
             adapters: vec![],
             top: vec![],
+            argus: None,
+            load_at: None,
             notes: vec![],
             notes_denied: false,
             unfolded: None,
@@ -1086,11 +1094,11 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
-    pub fn start_pins(&self) -> StartPins {
-        self.cfg.bar.start_pins.clone().unwrap_or_else(|| StartPins::from_bar(self.pins()))
+    pub fn start_pins(&self) -> &StartPins {
+        self.cfg.bar.start_pins.as_ref().unwrap_or(&self.windows_start_pins)
     }
     pub fn start_folder(&self) -> Option<&Folder> {
-        self.cfg.bar.start_pins.as_ref()?.folder(self.start_folder?)
+        self.start_pins().folder(self.start_folder?)
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
@@ -1372,6 +1380,26 @@ pub mod tests {
         st.apps = apps;
         st
     }
+    #[test]
+    fn start_uses_windows_pins_until_edited_independently() {
+        let mut st = with(vec![]);
+        st.taskbar_pins.push("bar".into());
+        assert!(st.start_pins().0.is_empty());
+        st.windows_start_pins.set_pin("native", true);
+        st.cfg.bar.pins = Some(vec!["smooth-bar".into()]);
+        assert_eq!(st.start_pins().tiles(None).unwrap(), [Tile::App("native".into())]);
+        let mut local = st.start_pins().clone();
+        local.set_pin("custom", true);
+        st.cfg.bar.start_pins = Some(local);
+        st.windows_start_pins.set_pin("later", true);
+        assert_eq!(st.start_pins().tiles(None).unwrap(), [Tile::App("native".into()), Tile::App("custom".into())]);
+        assert_eq!(st.pins(), ["smooth-bar"]);
+        st.cfg.bar.start_pins = Some(StartPins::default());
+        assert!(st.start_pins().0.is_empty());
+        st.cfg.bar.start_pins = None;
+        assert!(st.start_pins().contains("later"));
+    }
+
     #[test]
     fn movement_and_saving_follow_windows_unless_told_otherwise() {
         let mut st = with(vec![]);

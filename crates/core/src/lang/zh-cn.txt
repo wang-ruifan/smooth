@@ -750,6 +750,7 @@ Disk = 磁盘
 Free up space = 释放空间
 Personalisation = 个性化
 Takes the most memory = 内存占用最高
+Peak {} = 峰值 {}
 Works the hardest = 处理器占用最高
 Up for {} = 正常运行时间 {}
 Uses it the most = 显卡占用最高

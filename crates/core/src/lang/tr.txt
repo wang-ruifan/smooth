@@ -752,6 +752,7 @@ Disk = Disk
 Free up space = Yer aç
 Personalisation = Kişiselleştirme
 Takes the most memory = En çok bellek kullananlar
+Peak {} = Zirve {}
 Works the hardest = İşlemciyi en çok kullananlar
 Up for {} = Çalışma süresi: {}
 Uses it the most = GPU’yu en çok kullananlar

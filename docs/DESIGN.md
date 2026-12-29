@@ -392,8 +392,8 @@ themselves, such as `node_modules`, are left out.
 
 ## What Windows knows about apps
 
-- The pins of its Start menu come from `Export-StartLayout`, once, when the user asks for them. Folders are not in there, only the apps in them. Windows
-  keeps its own file encrypted, and we leave it alone.
+- Start reads Windows pins with `Export-StartLayout` at startup and when reopened after a minute. The export lists the apps in each folder individually.
+  The first edit saves a separate Smooth layout. Manual import adds Windows pins to that layout. The taskbar has its own pins.
 - The folders of its menu are the folders the shortcuts are in (`apps::sort_into_folders`).
 - What an app offers in its menu is in a file named after its id (`platform/jumps.rs`). Microsoft does not document what it looks like. So it is read only when
   that menu opens, and the first thing in it that is not a shortcut ends the reading.

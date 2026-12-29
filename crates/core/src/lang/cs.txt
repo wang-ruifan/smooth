@@ -747,6 +747,7 @@ Disk = Disk
 Free up space = Uvolnit místo
 Personalisation = Přizpůsobení
 Takes the most memory = Zabírají nejvíce paměti
+Peak {} = Maximum {}
 Works the hardest = Nejvíc zatěžují procesor
 Up for {} = Doba provozu {}
 Uses it the most = Nejvíc zatěžují grafiku

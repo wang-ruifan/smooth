@@ -747,6 +747,7 @@ Disk = Laufwerk
 Free up space = Speicher freigeben
 Personalisation = Personalisierung
 Takes the most memory = Meister Arbeitsspeicher
+Peak {} = Spitze {}
 Works the hardest = Höchste CPU-Last
 Up for {} = Betriebszeit {}
 Uses it the most = Höchste GPU-Last

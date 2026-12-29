@@ -206,7 +206,7 @@ impl App {
                 self.st.drafts.insert(Field::FolderName, name);
                 self.set_field(Some(Field::FolderName));
             }
-            Act::TakePins => jobs::start_pins(&self.link),
+            Act::TakePins => self.load_start_pins(crate::app::StartLoad::Import),
             Act::AppFolder(name) => {
                 if !self.st.open_folders.remove(&name) {
                     self.st.open_folders.insert(name);
@@ -435,6 +435,10 @@ impl App {
             Act::Forecast(n) => {
                 self.st.forecast = n;
                 self.dirty |= topic::VIEW;
+            }
+            Act::InspectLoad(at) => {
+                self.st.load_at = at;
+                self.dirty |= topic::STATS;
             }
             Act::Month => {
                 // The one for a to-do may have to leave.
@@ -882,7 +886,7 @@ impl App {
 
     /// Change what is pinned in Start. From the first change on it has pins of its own.
     pub fn arrange(&mut self, f: impl FnOnce(&mut StartPins)) {
-        let mut pins = self.st.start_pins();
+        let mut pins = self.st.start_pins().clone();
         f(&mut pins);
         self.set(|c| c.bar.start_pins = Some(pins));
         if self.st.start_folder.is_some() && self.st.start_folder().is_none() {

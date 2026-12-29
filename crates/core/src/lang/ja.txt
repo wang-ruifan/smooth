@@ -750,6 +750,7 @@ Disk = ディスク
 Free up space = 空き領域を増やす
 Personalisation = 個人用設定
 Takes the most memory = メモリ使用量が多いアプリ
+Peak {} = ピーク {}
 Works the hardest = CPU使用率が高いアプリ
 Up for {} = 稼働時間 {}
 Uses it the most = GPU使用率が高いアプリ

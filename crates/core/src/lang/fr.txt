@@ -748,6 +748,7 @@ Disk = Disque
 Free up space = Libérer de l'espace
 Personalisation = Personnalisation
 Takes the most memory = Utilisent le plus de mémoire
+Peak {} = Pic {}
 Works the hardest = Utilisent le plus le CPU
 Up for {} = Actif depuis {}
 Uses it the most = Utilisent le plus le GPU

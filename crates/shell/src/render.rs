@@ -136,6 +136,31 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" | "bar-maximised" => return Some(vec![]),
+        "argus-cpu" | "argus-peak" | "argus-memory" | "argus-gpu" => {
+            use crate::argus::{History, Point, Request, Row, Snapshot, STEP, WINDOW};
+            let island = match name {
+                "argus-memory" => Island::Memory,
+                "argus-gpu" => Island::Gpu,
+                _ => Island::Cpu,
+            };
+            let end = st.now;
+            let points = (0..=WINDOW / STEP)
+                .map(|i| {
+                    let load = if i == 85 { 0.99 } else if island == Island::Memory { 0.81 + 0.04 * (i as f32 * 0.2).sin() } else { st.cpu[i as usize % st.cpu.len()] };
+                    Point { at: end - WINDOW + i * STEP, load }
+                })
+                .collect();
+            let history = History { end, points };
+            st.load_at = (name == "argus-peak").then(|| history.peak().unwrap().at);
+            let request = Request::new(Some(island), None, st.load_at)?;
+            let rows = st.top.iter().map(|p| Row {
+                name: os::util::file_stem(&p.exe),
+                value: if island == Island::Memory { (p.memory >> 20) as f64 } else { p.cpu as f64 * 100.0 },
+            }).collect();
+            let sensors = if island == Island::Cpu { vec!["3.51 GHz".into(), "68 °C".into(), "27.5 W".into()] } else { vec![] };
+            st.argus = Some(Snapshot { request, exe: "argus.exe".into(), sensors, rows, history });
+            What::Widget(island)
+        }
         "codex" | "codex-week" | "codex-panel" | "codex-week-panel" | "codex-week-recent-panel" => {
             st.accounts.retain(|p| p.id == "codex");
             st.codex_recent = name == "codex-week-recent-panel";
@@ -261,8 +286,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "start-folders" | "start-folder" | "start-rename" => {
             use smooth_core::start::Tile;
-            let mut pins = st.start_pins();
-            let app = |i: usize| Tile::App(st.taskbar_pins[i].clone());
+            let mut pins = st.start_pins().clone();
+            let app = |i: usize| Tile::App(st.apps[i].id.clone());
             pins.group(&app(2), &app(1), tr("Apps"));
             pins.group(&app(3), &Tile::Folder(1), tr("Apps"));
             st.cfg.bar.start_pins = Some(pins);
@@ -279,7 +304,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "start-new-folder" | "start-insert" => {
             use smooth_core::start::{Drag, Tile, Zone};
-            let mut d = Drag::new(&st.start_pins(), None, &Tile::App(st.taskbar_pins[3].clone()))?;
+            let mut d = Drag::new(st.start_pins(), None, &Tile::App(st.apps[3].id.clone()))?;
             d.aim(Some(if name == "start-new-folder" { Zone::Over(1) } else { Zone::Between(1) }), false);
             d.arm();
             st.pin_drag = Some(d);
@@ -933,6 +958,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
     let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
     st.taskbar_pins = ids[..5].to_vec();
+    st.windows_start_pins = smooth_core::start::StartPins::from_ids(&ids[..5]);
     let jump = |label: &str| smooth_core::jumps::Jump { label: label.into(), ..Default::default() };
     st.jumps = vec![smooth_core::jumps::Group { title: "Recent Folders".into(), jumps: ["Letters", "Recipes", "garden-planner [SSH: greenhouse]"].map(jump).to_vec() }];
     st.tasks = ids

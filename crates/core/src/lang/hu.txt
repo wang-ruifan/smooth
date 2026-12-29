@@ -749,6 +749,7 @@ Disk = Lemez
 Free up space = Hely felszabadítása
 Personalisation = Személyre szabás
 Takes the most memory = Ezek használják a legtöbb memóriát
+Peak {} = Csúcs {}
 Works the hardest = Ezek terhelik leginkább a processzort
 Up for {} = Üzemidő: {}
 Uses it the most = Ezek terhelik leginkább a videókártyát

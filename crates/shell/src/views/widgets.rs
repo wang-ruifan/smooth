@@ -1,4 +1,6 @@
 //! The panels that open above the smaller islands.
+pub(super) mod monitor;
+
 use super::bar::*;
 use super::codex;
 use crate::state::*;
@@ -30,6 +32,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
+            _ if monitor::active(st, *i).is_some() => monitor::size(st, *i, max),
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
             Island::Gpu => (340.0, (PAD * 2.0 + 30.0 + 92.0 + CARD + st.stats.gpus.len().saturating_sub(1) as f32 * LINE + 34.0 + TOP as f32 * 38.0).min(max)),
             Island::Network => (340.0, PAD * 2.0 + 30.0 + 150.0 + 66.0),
@@ -81,6 +84,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
         What::Widget(i) => *i,
         _ => return,
     };
+    if let Some(data) = monitor::active(st, i) {
+        return monitor::draw(ui, a, data);
+    }
     match i {
         Island::Memory => {
             let s = &st.stats;

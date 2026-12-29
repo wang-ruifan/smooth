@@ -752,6 +752,7 @@ Disk = Đĩa
 Free up space = Giải phóng không gian
 Personalisation = Cá nhân hóa
 Takes the most memory = Dùng nhiều bộ nhớ nhất
+Peak {} = Đỉnh {}
 Works the hardest = Dùng CPU nhiều nhất
 Up for {} = Thời gian hoạt động: {}
 Uses it the most = Dùng GPU nhiều nhất

@@ -214,7 +214,7 @@ impl App {
                     self.feel(n, slot, place, None);
                     let icon = self.screens[n].with(&self.st, self.motion, slot, |cx, s| s.page.drag_icon(cx, &pin)).and_then(Result::ok);
                     self.point(n, None);
-                    self.st.pin_drag = Drag::new(&self.st.start_pins(), self.st.start_folder, &pin);
+                    self.st.pin_drag = Drag::new(self.st.start_pins(), self.st.start_folder, &pin);
                     self.grab = Grab::Start { win: h, slot, icon };
                     self.dirty |= topic::SEARCH;
                     self.drag_pin(n, x, y);
@@ -847,7 +847,7 @@ impl App {
                 self.cancel(Tick::StartGroup);
                 self.dirty |= topic::SEARCH;
                 if let Some(d) = self.st.pin_drag.take().filter(|d| win == h && button == Button::Left && d.folder == self.st.start_folder && self.panel() == Some(&What::Start)) {
-                    let mut pins = self.st.start_pins();
+                    let mut pins = self.st.start_pins().clone();
                     if d.finish(&mut pins, tr("New folder")) {
                         self.arrange(|p| *p = pins);
                     }

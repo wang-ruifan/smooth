@@ -19,6 +19,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::lyrics::{self, Song};
 use smooth_core::release::{Memory, News, Version};
+use smooth_core::start::StartPins;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -217,6 +218,7 @@ pub struct Services {
     pub light: Sender<power::Cmd>,
     pub power: Sender<power::Pick>,
     pub stats: Sender<Option<stats::Ask>>,
+    argus: crate::argus::Watch,
     pub clips: Sender<()>,
     pub loader: Loader,
 }
@@ -237,6 +239,12 @@ pub struct Run {
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
     pub screens: u32,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum StartLoad {
+    Refresh,
+    Import,
 }
 
 pub struct App {
@@ -371,6 +379,9 @@ pub struct App {
     /// One of our own events that was just written down, to scroll to.
     pub written: Option<usize>,
     apps_at: Option<Instant>,
+    start_pins_at: Option<Instant>,
+    start_load: Option<StartLoad>,
+    start_shortcuts: Vec<smooth_core::tasks::Shortcut>,
     /// How long to wait before each further look at them, the next one last.
     apps_again: Vec<u64>,
     /// When the settings file was written that we know.
@@ -402,6 +413,23 @@ fn song_key(t: &media::Track) -> String {
 /// The names of the apps that share a program with others, for `tasks::match_window`.
 fn shared(apps: &[os::apps::App]) -> Vec<&str> {
     apps.iter().map(|a| if a.shared { a.name.as_str() } else { "" }).collect()
+}
+
+/// 按 Windows 开始菜单的顺序解析快捷方式并去重。
+fn windows_start_ids(shortcuts: &[smooth_core::tasks::Shortcut], installed: &[os::apps::App]) -> Vec<String> {
+    let apps: Vec<_> = installed.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+    let shared = shared(installed);
+    let mut ids = vec![];
+    for pin in shortcuts {
+        let mut id = smooth_core::tasks::mend_pin(&pin.id, shortcuts, &apps, &shared);
+        if id.is_empty() {
+            id.clone_from(&pin.id);
+        }
+        if !id.is_empty() && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 
 impl App {
@@ -440,6 +468,7 @@ impl App {
             light: power::brightness(link.post(Msg::Screens)),
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
+            argus: Default::default(),
             clips: jobs::clips(&link),
             loader: Loader::new(&link),
         };
@@ -529,6 +558,9 @@ impl App {
             reveal: false,
             written: None,
             apps_at: None,
+            start_pins_at: None,
+            start_load: None,
+            start_shortcuts: vec![],
             apps_again: vec![],
             config_at,
             devices: Devices { watched: false, fresh: false, next: Instant::now() },
@@ -559,6 +591,7 @@ impl App {
         os::apps::watch(a.link.post(|()| Msg::AppsChanged));
         os::files::watch(&util::data_dir(), a.link.post(|()| Msg::DataChanged));
         a.refresh_apps();
+        a.load_start_pins(StartLoad::Refresh);
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
         a.power();
@@ -643,6 +676,7 @@ impl App {
 
     /// Repaint what changed and find out when something happens next.
     fn settle(&mut self) -> Option<Instant> {
+        self.watch_argus();
         if self.dirty != 0 {
             if self.dirty & topic::TRAY != 0 {
                 self.check_tray();
@@ -732,6 +766,26 @@ impl App {
                 self.to.loader.load(k, window);
             }
         }
+    }
+
+    fn watch_argus(&mut self) {
+        let panel = match self.panel() {
+            Some(What::Widget(i)) => Some(*i),
+            _ => None,
+        };
+        let hover = match self.hover {
+            Some((_, Slot::Bar(i), _)) if self.shown.panel.is_none() && self.shown.menu.is_none() => Some(i),
+            _ => None,
+        };
+        let request = crate::argus::Request::new(panel, hover, self.st.load_at);
+        if !request.is_some_and(|r| r.panel) {
+            self.st.load_at = None;
+        }
+        if self.st.argus.as_ref().is_some_and(|s| request.is_none_or(|r| r.island != s.request.island || r.panel != s.request.panel)) {
+            self.st.argus = None;
+            self.dirty |= topic::STATS;
+        }
+        self.to.argus.watch(&self.link, request);
     }
 
     /// Can one of these islands be seen on some screen? One that found no room there cannot. Next to a game it can, on
@@ -1637,6 +1691,19 @@ impl App {
                     self.after(Tick::Cover, 300);
                 }
             }
+            Msg::Argus(request, snapshot) => {
+                if self.to.argus.wants(request) {
+                    let tip = !request.panel && st.argus.is_none() && snapshot.is_some();
+                    if snapshot.is_none() {
+                        st.load_at = None;
+                    }
+                    st.argus = snapshot;
+                    self.dirty |= topic::STATS;
+                    if tip {
+                        self.after(Tick::Tip, 120);
+                    }
+                }
+            }
             Msg::Stats(s, top) => {
                 let was = views::bar::meters(st);
                 st.cpu.push_back(s.cpu);
@@ -1679,19 +1746,28 @@ impl App {
                 self.dirty |= topic::ICONS;
             }
             Msg::StartPins(v) => {
-                let v = v.unwrap_or_default();
-                if v.is_empty() {
-                    return self.say(tr("That did not work"), tr("Windows does not tell what is pinned there"));
+                let import = self.start_load.take() == Some(StartLoad::Import);
+                let Some(shortcuts) = v else {
+                    if import {
+                        self.say(tr("That did not work"), tr("Windows does not tell what is pinned there"));
+                    }
+                    return;
+                };
+                self.start_shortcuts = shortcuts;
+                let ids = windows_start_ids(&self.start_shortcuts, &st.apps);
+                st.windows_start_pins = StartPins::from_ids(&ids);
+                crate::search::pins_changed(st);
+                self.dirty |= topic::APPS | topic::SEARCH;
+                if import {
+                    if ids.is_empty() {
+                        return self.say(tr("That did not work"), tr("Windows does not tell what is pinned there"));
+                    }
+                    self.set(|c| {
+                        let pins = c.bar.start_pins.get_or_insert_default();
+                        ids.iter().for_each(|id| pins.set_pin(id, true));
+                    });
+                    self.say(tr("The pins are in Start now"), "");
                 }
-                let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
-                let shared = shared(&st.apps);
-                let ids: Vec<String> = v.iter().map(|p| smooth_core::tasks::mend_pin(&p.id, &v, &apps, &shared)).collect();
-                // The pins of the bar, which Start shows until it has its own, are on the bar anyway.
-                self.set(|c| {
-                    let pins = c.bar.start_pins.get_or_insert_default();
-                    ids.iter().for_each(|id| pins.set_pin(id, true));
-                });
-                self.say(tr("The pins are in Start now"), "");
             }
             Msg::Apps(v) => {
                 if st.apps == v {
@@ -1709,7 +1785,9 @@ impl App {
                     self.dirty |= topic::ICONS;
                 }
                 st.apps = v;
-                self.mend_pins();
+                st.windows_start_pins = StartPins::from_ids(&windows_start_ids(&self.start_shortcuts, &st.apps));
+                self.mend_start_pins();
+                self.mend_bar_pins();
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH;
@@ -1723,6 +1801,8 @@ impl App {
             Msg::Uninstalled(id, name, Ok(())) => {
                 st.apps.retain(|a| a.id != id);
                 st.icons.borrow_mut().remove(&id);
+                st.windows_start_pins.set_pin(&id, false);
+                self.start_shortcuts.retain(|s| s.id != id);
                 let bar = st.pins().contains(&id).then(|| st.pins().to_vec());
                 if st.cfg.bar.start_pins.as_ref().is_some_and(|v| v.contains(&id)) || bar.is_some() {
                     self.set(|c| {
@@ -1745,7 +1825,7 @@ impl App {
             Msg::Pins(v) => {
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
                 st.shortcuts = v;
-                self.mend_pins();
+                self.mend_bar_pins();
                 self.windows();
             }
             Msg::Name(exe, name) => {
@@ -2192,6 +2272,20 @@ impl App {
         }
     }
 
+    pub fn load_start_pins(&mut self, mode: StartLoad) {
+        if mode == StartLoad::Refresh && (self.st.cfg.bar.start_pins.is_some() || self.start_pins_at.is_some_and(|at| at.elapsed().as_secs() < 60)) {
+            return;
+        }
+        // 复用进行中的导出，避免同时写入同一个临时文件。
+        if self.start_load.is_none() {
+            self.start_pins_at = Some(Instant::now());
+            self.start_load = Some(mode);
+            jobs::start_pins(&self.link);
+        } else if mode == StartLoad::Import {
+            self.start_load = Some(mode);
+        }
+    }
+
     pub fn refresh_apps(&mut self) {
         if self.apps_at.is_none_or(|t| t.elapsed().as_secs() > 600) {
             self.apps_at = Some(Instant::now());
@@ -2219,18 +2313,23 @@ impl App {
     }
 
     /// Exchange pins that cannot be started for the apps they stand for.
-    fn mend_pins(&mut self) {
+    fn mend_bar_pins(&mut self) {
         let st = &mut self.st;
         let apps: Vec<(&str, &str)> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
         let shared = shared(&st.apps);
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps, &shared);
         let bar = st.cfg.bar.pins.as_deref().map(mend);
-        let mut start = st.cfg.bar.start_pins.clone();
-        if let Some(pins) = &mut start {
-            pins.mend(|id| smooth_core::tasks::mend_pin(id, &st.shortcuts, &apps, &shared));
-        }
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        self.set(|c| c.bar.pins = bar);
+    }
+
+    fn mend_start_pins(&mut self) {
+        let st = &self.st;
+        let Some(mut pins) = st.cfg.bar.start_pins.clone() else { return };
+        let apps: Vec<_> = st.apps.iter().map(|a| (a.id.as_str(), a.target.as_str())).collect();
+        let shared = shared(&st.apps);
+        pins.mend(|id| smooth_core::tasks::mend_pin(id, &self.start_shortcuts, &apps, &shared));
+        self.set(|c| c.bar.start_pins = Some(pins));
     }
 
     /// Pin what was dropped between the apps to that place.
@@ -2664,6 +2763,7 @@ impl App {
                 self.st.user_picture = util::account_picture();
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
+                self.load_start_pins(StartLoad::Refresh);
                 if self.st.cfg.search.recent {
                     jobs::recent(&self.link);
                 }
@@ -2709,6 +2809,7 @@ impl App {
             }
             What::Widget(i) if i.meter() => {
                 self.st.top.clear();
+                self.st.load_at = None;
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
@@ -3400,6 +3501,10 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
         }
+        if was.bar.start_pins.is_some() && now.bar.start_pins.is_none() {
+            self.start_pins_at = None;
+            self.load_start_pins(StartLoad::Refresh);
+        }
         if was.bar.adapter != now.bar.adapter {
             self.st.traffic.clear();
             self.later(Tick::Stats, 0);
@@ -3563,6 +3668,41 @@ mod tests {
             assert_eq!(needs_blurred_wallpaper(Glass::Live, backing), backing == Backing::Filled);
             assert!(needs_blurred_wallpaper(Glass::Wallpaper, backing));
             assert!(!needs_blurred_wallpaper(Glass::Solid, backing));
+        }
+    }
+
+    #[test]
+    fn windows_start_pins_keep_the_first_position_of_each_app() {
+        use smooth_core::tasks::Shortcut;
+        let installed = [os::apps::App { id: "editor".into(), target: r"C:\Tools\Edit.exe".into(), ..Default::default() }];
+        let shortcuts = [
+            Shortcut { id: "link".into(), program: installed[0].target.clone(), ..Default::default() },
+            Shortcut { id: "package!App".into(), ..Default::default() },
+            Shortcut { id: "editor".into(), ..Default::default() },
+        ];
+        assert_eq!(windows_start_ids(&shortcuts, &installed), ["editor", "package!App"]);
+        assert!(windows_start_ids(&[], &installed).is_empty());
+    }
+
+    #[test]
+    #[ignore = "需要在 Windows 11 用户桌面读取原生开始菜单"]
+    fn read_windows_start_layout() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        os::util::thread("start-layout", move || {
+            let shortcuts = os::apps::start_pins().unwrap();
+            let apps = os::apps::installed();
+            let ids = windows_start_ids(&shortcuts, &apps);
+            tx.send((shortcuts.len(), ids, apps)).unwrap();
+        });
+        let (count, ids, apps) = rx.recv_timeout(Duration::from_secs(45)).unwrap();
+        let mut st = State::new(Config::default(), util::system_look());
+        st.apps = apps;
+        st.windows_start_pins = StartPins::from_ids(&ids);
+        assert_eq!(st.start_pins().0.len(), ids.len());
+        assert_eq!(ids.is_empty(), count == 0);
+        println!("Windows 固定项 {count} 个，Smooth 显示 {} 个", ids.len());
+        for id in &ids {
+            println!("{}", st.app_name(id));
         }
     }
 

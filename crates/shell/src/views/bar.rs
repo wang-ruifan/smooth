@@ -105,6 +105,9 @@ pub fn draw(ui: &mut Ui, i: Island) {
             _ => None,
         };
         s.tip = match i {
+            Island::Cpu | Island::Memory | Island::Gpu if st.argus.as_ref().is_some_and(|v| v.request.island == i && !v.request.panel) => {
+                super::widgets::monitor::tooltip(st, &s.label, &s.detail)
+            }
             // A number alone says neither which limit it is nor whether that much is used or left.
             Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             Island::ShowDesktop => Some(s.label.clone()),

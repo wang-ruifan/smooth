@@ -748,6 +748,7 @@ Disk = Диск
 Free up space = Освободить место
 Personalisation = Персонализация
 Takes the most memory = Больше всего памяти
+Peak {} = Пик {}
 Works the hardest = Наибольшая нагрузка
 Up for {} = Время работы: {}
 Uses it the most = Больше всего нагружают

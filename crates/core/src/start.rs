@@ -146,7 +146,7 @@ impl Pin {
 }
 
 impl StartPins {
-    pub fn from_bar(ids: &[String]) -> Self {
+    pub fn from_ids(ids: &[String]) -> Self {
         Self(ids.iter().cloned().map(Pin::App).collect())
     }
 
@@ -349,7 +349,7 @@ mod tests {
     }
 
     fn pins() -> StartPins {
-        StartPins::from_bar(&["a".into(), "b".into(), "c".into()])
+        StartPins::from_ids(&["a".into(), "b".into(), "c".into()])
     }
 
     #[test]

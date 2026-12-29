@@ -87,7 +87,7 @@ fn pins_height(st: &State, most: usize) -> f32 {
     if !st.cfg.search.pinned {
         return 0.0;
     }
-    let count = st.cfg.bar.start_pins.as_ref().map_or_else(|| st.pins().len(), |p| p.0.len());
+    let count = st.start_pins().0.len();
     HEADER + count.div_ceil(cols(st, false)).clamp(1, most) as f32 * TILE
 }
 fn files_height(st: &State) -> f32 {
@@ -236,7 +236,7 @@ pub fn drag_icon(ui: &Ui, tile: &Tile) {
     match tile {
         Tile::App(id) => app_icon(ui, r, id),
         Tile::Folder(id) => {
-            if let Some(f) = ui.st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) {
+            if let Some(f) = ui.st.start_pins().folder(*id) {
                 folder_icon(ui, r, f.apps.iter().map(String::as_str));
             }
         }
@@ -286,7 +286,7 @@ fn tile_name(ui: &Ui, r: Rect, name: &str) {
 pub fn paint_tile(ui: &Ui, r: Rect, tile: &Tile, group: Option<&str>) {
     let q = r.inset(4.0, 3.0);
     let icon = tile_icon(q);
-    let pins = ui.st.cfg.bar.start_pins.as_ref();
+    let pins = ui.st.start_pins();
     match (tile, group) {
         (Tile::App(id), None) => {
             app_icon(ui, icon, id);
@@ -295,11 +295,11 @@ pub fn paint_tile(ui: &Ui, r: Rect, tile: &Tile, group: Option<&str>) {
         (Tile::App(id), Some(held)) => {
             folder_icon(ui, icon, [id.as_str(), held].into_iter());
             let base = tr("New folder");
-            let name = pins.map_or_else(|| base.to_owned(), |p| p.folder_name(base));
+            let name = pins.folder_name(base);
             tile_name(ui, r, &name);
         }
         (Tile::Folder(id), _) => {
-            let Some(f) = pins.and_then(|p| p.folder(*id)) else { return };
+            let Some(f) = pins.folder(*id) else { return };
             folder_icon(ui, icon, f.apps.iter().map(String::as_str).chain(group));
             tile_name(ui, r, &f.name);
         }
@@ -331,7 +331,7 @@ fn grid(ui: &mut Ui, a: &mut Rect, folder: Option<u32>) {
                     ui.spot(q, &st.app_name(id), 16.0, act).alt = Act::Open(What::Menu(Menu::StartApp(id.clone())));
                 }
                 Tile::Folder(id) => {
-                    let Some(f) = st.cfg.bar.start_pins.as_ref().and_then(|p| p.folder(*id)) else { continue };
+                    let Some(f) = st.start_pins().folder(*id) else { continue };
                     let s = ui.spot(q, &f.name, 16.0, act);
                     s.alt = Act::Open(What::Menu(Menu::StartFolder(*id)));
                     s.detail = tr("Folder").into();
@@ -510,7 +510,7 @@ mod tests {
         let mut cfg = Config::default();
         cfg.search.start_at = StartAt::Middle;
         let mut st = state(cfg);
-        st.taskbar_pins = (0..20).map(|i| i.to_string()).collect();
+        st.windows_start_pins = smooth_core::start::StartPins::from_ids(&(0..20).map(|i| i.to_string()).collect::<Vec<_>>());
         for size in [StartSize::Small, StartSize::Normal, StartSize::Large] {
             st.cfg.search.start_size = size;
             for (w, h) in [(1920.0, 1080.0), (1366.0, 768.0), (960.0, 540.0)] {

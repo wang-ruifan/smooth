@@ -67,6 +67,7 @@ pub enum Msg {
     Numbers(os::badges::Numbers),
     Windows(os::wins::Change),
     Stats(os::stats::Stats, Option<Vec<os::stats::Process>>),
+    Argus(crate::argus::Request, Option<crate::argus::Snapshot>),
     Copied(Copied),
     Downloaded(os::downloads::Download),
     /// Can Windows read words in pictures?

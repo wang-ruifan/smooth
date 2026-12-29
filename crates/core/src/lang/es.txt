@@ -754,6 +754,7 @@ Disk = Disco
 Free up space = Liberar espacio
 Personalisation = Personalización
 Takes the most memory = Ocupan más memoria
+Peak {} = Pico {}
 Works the hardest = Trabajan más
 Up for {} = Tiempo activo: {}
 Uses it the most = La usan más

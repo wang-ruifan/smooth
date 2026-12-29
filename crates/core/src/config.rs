@@ -518,8 +518,8 @@ pub struct Bar {
     pub icons: BTreeMap<String, String>,
     /// The profiles of browsers among the pins and `hidden_apps`, for when they have no window to ask.
     pub profiles: BTreeMap<String, Profile>,
-    /// Start follows the bar until its first edit.
     pub start_button: StartButton,
+    /// 默认读取 Windows 开始菜单，首次编辑后保存独立列表。
     pub start_pins: Option<crate::start::StartPins>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
@@ -1187,7 +1187,7 @@ impl Default for Alerts {
             quiet_shared: true,
             in_pill: true,
             card: Corner::Off,
-            only_ours: false,
+            only_ours: true,
             flashing: false,
             screen: TellOn::All,
             codes: true,
@@ -1372,6 +1372,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn windows_banners_are_hidden_by_default_and_respect_saved_choices() {
+        assert!(Config::default().hides_banners());
+        assert!(Config::parse("[alerts]\nin_pill = true").hides_banners());
+        assert!(!Config::parse("[alerts]\nonly_ours = false").hides_banners());
+        assert!(!Config::parse("[alerts]\nin_pill = false").hides_banners());
+    }
+
     #[test]
     fn maximised_backing_is_the_default_but_respects_saved_choices() {
         assert_eq!(Config::default().bar.backing, Backing::Filled);
