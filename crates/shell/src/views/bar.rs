@@ -129,8 +129,8 @@ pub fn meters(st: &State) -> [(u32, String); 5] {
 pub fn curves(st: &State) -> u32 {
     use super::topic::*;
     match st.cfg.bar.meters {
-        Meters::Full if gpu(st).1 == GpuShows::Load => CPU | GPU,
-        Meters::Full => CPU,
+        Meters::Full if gpu(st).1 == GpuShows::Load => CPU | GPU | TRAFFIC,
+        Meters::Full => CPU | TRAFFIC,
         _ => 0,
     }
 }
@@ -176,7 +176,10 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                     DiskShows::Activity => tr("{} active").replace("{}", &percent(d.busy)),
                 }
         }),
-        Island::Network => format!("{} {}, {} {}", tr("Download"), speed(&st.cfg.bar, s.down), tr("Upload"), speed(&st.cfg.bar, s.up)),
+        Island::Network => {
+            let [up, down] = network_speeds(st);
+            format!("{} {up}, {} {down}", tr("Upload"), tr("Download"))
+        }
         Island::Ai => {
             let mut all: Vec<_> = codex_on_bar(st).map(|p| codex::detail(st, p)).into_iter().collect();
             all.extend(on_bar(st).map(|(p, w)| format!("{} {}: {}", p.name, super::widgets::window_name(&w), limit(&st.cfg.ai, w.used))));
@@ -538,6 +541,56 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
     f.add(52.0, |ui, r| curve(ui, rect(r.x, 11.0, r.w, r.h - 22.0), lately, 30, 1.6));
 }
 
+const TRAFFIC_SAMPLES: usize = 16;
+
+fn network_speeds(st: &State) -> [String; 2] {
+    [st.stats.up, st.stats.down].map(|v| speed(&st.cfg.bar, v))
+}
+
+/// 按行排列上传和下载曲线，分别按近期峰值缩放。
+fn traffic_curves(st: &State) -> [[f32; TRAFFIC_SAMPLES]; 2] {
+    let mut rows = [[0.0; TRAFFIC_SAMPLES]; 2];
+    for (i, &(down, up)) in (0..TRAFFIC_SAMPLES).rev().zip(st.traffic.iter().rev()) {
+        rows[0][i] = up;
+        rows[1][i] = down;
+    }
+    rows.map(|points| {
+        let peak = points.iter().copied().fold(1024.0, f32::max);
+        points.map(|v| v / peak)
+    })
+}
+
+fn network(f: &mut Flow, st: &State) {
+    const PLOT: f32 = 28.0;
+    let (c, bar) = (f.c, &st.cfg.bar);
+    let [up, down] = network_speeds(st);
+    let wide = wide_speed(bar);
+    let parts = [&up, &down, &wide].map(|s| s.split_once(' ').unwrap_or((s, "")));
+    // 居中排布两行数值，固定箭头和曲线的位置。
+    let numbers = parts[..2].iter().map(|(v, _)| f.wide(v, 12.5, 600)).fold(0.0, f32::max).ceil() + 1.0;
+    // 预留四位数，容纳四舍五入后的 1000 Kbps。
+    let reserve = numbers.max(f.wide(if bar.bits { "1000" } else { parts[2].0 }, 12.5, 600).ceil() + 1.0);
+    let units = parts.iter().map(|(_, u)| f.wide(u, 10.5, 400)).fold(0.0, f32::max).ceil() + 1.0;
+    let full = bar.meters == Meters::Full;
+    f.add(12.0 + reserve + 3.0 + units + if full { PLOT + 5.0 } else { 0.0 }, |ui, r| {
+        let curves = full.then(|| traffic_curves(st));
+        for (i, (arrow, col)) in [("↑", c.good), ("↓", c.accent)].into_iter().enumerate() {
+            let (v, unit) = parts[i];
+            let mut row = r.center(r.w, 16.0).offset(0.0, if i == 0 { -8.0 } else { 8.0 });
+            ui.center(arrow, row.cut_left(10.0), 13.0, 600, col);
+            row.cut_left(2.0 + (reserve - numbers) / 2.0);
+            ui.right(v, row.cut_left(numbers), 12.5, 600, c.text);
+            row.cut_left(3.0);
+            ui.text(unit, row.cut_left(units).offset(0.0, 0.5), 10.5, 400, c.dim);
+            if let Some(curves) = &curves {
+                let points = &curves[i];
+                let plot = row.cut_right(PLOT).inset(0.0, 3.5);
+                ui.p.chart(plot, points, 1.4, if points == &[0.0; TRAFFIC_SAMPLES] { c.track } else { col }, true);
+            }
+        }
+    });
+}
+
 fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let c = f.c;
     let day = Date::of(st.now);
@@ -655,9 +708,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let form = if i.meter() { st.cfg.bar.meters } else { Meters::Full };
     // A ring is as far from the round end as from the edges.
     let (before, after) = match form {
+        _ if i == Island::Network => (10.0, 12.0),
         Meters::Full => (10.0, 14.0),
-        Meters::Compact if i != Island::Network => (8.0, 11.0),
-        _ => (12.0, 12.0),
+        Meters::Compact => (8.0, 11.0),
+        Meters::Number => (12.0, 12.0),
     };
     f.gap(before);
     match i {
@@ -695,26 +749,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 }
             }
         }
-        // One above the other, and the one that comes in at the bottom.
-        Island::Network if form != Meters::Full => {
-            let lines = [('↑', st.stats.up, -14.5), ('↓', st.stats.down, 0.5)].map(|(way, v, y)| (way.to_string(), speed(&st.cfg.bar, v), y));
-            let w = lines.iter().map(|l| f.wide(&l.1, 11.5, 400)).fold(f.wide(&wide_speed(&st.cfg.bar), 11.5, 400), f32::max).ceil() + 1.0;
-            f.add(13.0 + w, |ui, r| {
-                for (way, v, y) in &lines {
-                    let l = rect(r.x, r.cy() + y, r.w, 14.0);
-                    ui.text(way, l, 11.5, 600, c.accent);
-                    ui.text(v, rect(l.x + 13.0, l.y, w, l.h), 11.5, 400, c.text);
-                }
-            });
-        }
-        Island::Network => {
-            for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
-                f.text(&glyph.to_string(), 13.0, 600, c.accent);
-                f.gap(4.0);
-                f.sized(&speed(&st.cfg.bar, v), &wide_speed(&st.cfg.bar), 12.5, 400, c.text);
-                f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
-            }
-        }
+        Island::Network => network(f, st),
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
@@ -1496,6 +1531,51 @@ mod tests {
         assert_eq!(says(false), ["0 KB/s", "88 KB/s", "1.3 MB/s", "14.9 MB/s", "298 MB/s"]);
         assert_eq!(says(true), ["0 Kbps", "720 Kbps", "11.2 Mbps", "125 Mbps", "2.5 Gbps"]);
         assert_eq!([false, true].map(|bits| super::wide_speed(&Bar { bits, ..Default::default() })), ["88.8 MB/s", "88.8 Mbps"]);
+    }
+
+    #[test]
+    fn network_rows_keep_their_width_across_speeds() {
+        use super::*;
+        use crate::ui::tests::{screen, Easel};
+        use crate::views::topic::TRAFFIC;
+        let easel = Easel::new();
+        let sh = &easel.gfx.shared;
+        let ctx = screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        for form in [Meters::Full, Meters::Compact, Meters::Number] {
+            st.cfg.bar.meters = form;
+            assert_eq!(curves(&st) & TRAFFIC != 0, form == Meters::Full);
+            for bits in [false, true] {
+                st.cfg.bar.bits = bits;
+                (st.stats.down, st.stats.up) = (0.0, 0.0);
+                let layout = size(&st, sh, ctx, Island::Network);
+                assert!(layout.0 <= 130.0 && layout.1 == H, "{layout:?}");
+                sh.cut();
+                for rates in [(4096.0, 1024.0), (124_999.0, 93.1e6), (12.4e6, 863_232.0), (1.25e9, 312.5e6)] {
+                    (st.stats.down, st.stats.up) = rates;
+                    assert_eq!(size(&st, sh, ctx, Island::Network), layout, "{form:?} {bits} {rates:?}");
+                    let out = easel.draw(&st, ctx, layout, |ui| draw(ui, Island::Network));
+                    assert!(matches!(out.spots[0].act, Act::Toggle(What::Widget(Island::Network))));
+                    assert_eq!(out.spots[0].detail, format!("Upload {}, Download {}", speed(&st.cfg.bar, rates.1), speed(&st.cfg.bar, rates.0)));
+                    assert_eq!(sh.cut(), Vec::<String>::new());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn network_curves_scale_recent_samples_independently() {
+        use super::*;
+        let mut st = State::new(Default::default(), plain());
+        assert_eq!(traffic_curves(&st), [[0.0; 16]; 2]);
+        (st.stats.down, st.stats.up) = (4096.0, 1024.0);
+        assert_eq!(network_speeds(&st), ["1 KB/s", "4 KB/s"]);
+        st.traffic.extend([(8192.0, 256.0), (4096.0, 512.0)]);
+        let [up, down] = traffic_curves(&st);
+        assert_eq!(&up[13..], &[0.0, 0.25, 0.5]);
+        assert_eq!(&down[13..], &[0.0, 1.0, 0.5]);
+        st.traffic.extend([(2048.0, 0.0); 16]);
+        assert_eq!(traffic_curves(&st), [[0.0; 16], [1.0; 16]]);
     }
 
     #[test]

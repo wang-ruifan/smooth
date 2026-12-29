@@ -1,4 +1,6 @@
 [
+  { "file": "crates/shell/src/views/bar.rs", "contains": "network_rows_keep_their_width_across_speeds" },
+  { "file": "crates/shell/src/views/bar.rs", "contains": "network_curves_scale_recent_samples_independently" },
   { "file": "crates/core/src/netease.rs", "contains": "matches_current_title_artist_and_recording" },
   { "file": "crates/core/src/netease.rs", "contains": "reads_only_timed_lyrics_for_the_recording" },
   { "file": "crates/platform/src/media/sources.rs", "contains": "netease_respects_playing_selected_and_excluded_sources" },
