@@ -113,13 +113,13 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
             id,
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
             link: link(&xml).or_else(|| session(&sender, &group)),
+            asks: asks(&sender, &xml),
             aumid: sender,
             title,
             body: lines.join("\n"),
             at: at.parse::<i64>().unwrap_or(0) / SECOND - EPOCH,
             face: face(&xml),
             source: source(&xml, &values),
-            asks: asks(&xml),
             tray: None,
         });
     }

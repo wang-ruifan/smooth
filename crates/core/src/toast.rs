@@ -100,8 +100,27 @@ pub fn face(xml: &str) -> Option<Face> {
 }
 
 /// Whether it waits for an answer, as a call, an alarm and a reminder do. That takes its buttons.
-pub fn asks(xml: &str) -> bool {
-    head(xml).and_then(|t| attr(t, "scenario")).is_some_and(|s| ["alarm", "reminder", "incomingCall"].iter().any(|a| s.eq_ignore_ascii_case(a)))
+pub fn asks(aumid: &str, xml: &str) -> bool {
+    let Some(scenario) = head(xml).and_then(|t| attr(t, "scenario")) else { return false };
+    if scenario.eq_ignore_ascii_case("reminder") {
+        return !(aumid.eq_ignore_ascii_case("OpenAI.Codex_2p2nqsd0c76g0!App") && dismiss_only(xml));
+    }
+    scenario.eq_ignore_ascii_case("alarm") || scenario.eq_ignore_ascii_case("incomingCall")
+}
+
+/// 识别只有系统关闭按钮的提醒，忽略按钮的显示语言。
+fn dismiss_only(xml: &str) -> bool {
+    let tail = xml.rsplit_once("</visual>").map_or(xml, |(_, tail)| tail);
+    let Some((_, actions)) = tail.split_once("<actions>") else { return false };
+    let Some(action) = actions.trim_start().strip_prefix("<action") else { return false };
+    let Some(end) = end_of_tag(action) else { return false };
+    let tag = &action[..end];
+    let rest = action[end + 1..].trim_start();
+    let rest = if tag.ends_with('/') { rest } else { rest.strip_prefix("</action>").unwrap_or("").trim_start() };
+    tag.starts_with(char::is_whitespace)
+        && rest.starts_with("</actions>")
+        && attr(tag, "activationType").as_deref() == Some("system")
+        && attr(tag, "arguments").as_deref() == Some("dismiss")
 }
 /// What the first tag says about all of it.
 fn head(xml: &str) -> Option<&str> {
@@ -247,10 +266,33 @@ mod tests {
     #[test]
     fn knows_what_waits_for_an_answer() {
         for x in ["<toast scenario='alarm'>", r#"<toast launch="a>b" scenario="incomingCall"><visual/></toast>"#, "<toast scenario = 'Reminder'/>"] {
-            assert!(asks(x), "{x}");
+            assert!(asks("", x), "{x}");
         }
         for x in ["", "<toast", "<toast>", "<toast scenario='default'>", "<toast scenario='urgent'>", "<toasts scenario='alarm'>", "<toast><text scenario='alarm'/></toast>"] {
-            assert!(!asks(x), "{x}");
+            assert!(!asks("", x), "{x}");
+        }
+    }
+    #[test]
+    fn codex_dismiss_only_reminders_keep_the_windows_banner_hidden() {
+        let codex = "OpenAI.Codex_2p2nqsd0c76g0!App";
+        let close = r#"<action activationType="system" arguments="dismiss" content="Close"/>"#;
+        let reminder = |actions: &str| format!(r#"<toast scenario="reminder"><visual><text>?</text></visual><actions>{actions}</actions><audio silent="true"/></toast>"#);
+        let xml = reminder(close);
+        assert!(!asks(codex, &xml));
+        assert!(!asks(codex, &reminder("  <action content='关闭' arguments='dismiss' activationType='system'></action>  ")));
+        assert!(asks(codex, &format!("<toast scenario='reminder'><visual><text><![CDATA[<actions>{close}</actions>]]></text></visual></toast>")));
+        assert!(asks("OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!ChatGPT", &xml));
+        for scenario in ["alarm", "incomingCall"] {
+            assert!(asks(codex, &xml.replace("reminder", scenario)));
+        }
+        for actions in [
+            String::new(),
+            close.replace("dismiss", "snooze"),
+            close.replace("system", "foreground"),
+            format!("<input id='reply' type='text'/>{close}"),
+            format!("{close}<action activationType='foreground' arguments='reply'/>"),
+        ] {
+            assert!(asks(codex, &reminder(&actions)), "{actions}");
         }
     }
     #[test]

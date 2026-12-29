@@ -27,6 +27,8 @@
   { "file": "crates/shell/src/state.rs", "contains": "self.cfg.bar.start_pins.as_ref().unwrap_or(&self.windows_start_pins)" },
   { "file": "crates/shell/src/app.rs", "contains": "load_start_pins(StartLoad::Refresh)" },
   { "file": "crates/core/src/config.rs", "contains": "windows_banners_are_hidden_by_default_and_respect_saved_choices" },
+  { "file": "crates/core/src/toast.rs", "contains": "codex_dismiss_only_reminders_keep_the_windows_banner_hidden" },
+  { "file": "crates/platform/src/notify.rs", "contains": "asks: asks(&sender, &xml)" },
   { "file": "crates/shell/src/update.rs", "contains": "custom::build(&link, r.version)" },
   { "file": "crates/shell/src/update/custom.rs", "contains": "SMOOTH_CUSTOM_ROOT" },
   { "file": "crates/shell/src/main.rs", "contains": "--custom-root" },
