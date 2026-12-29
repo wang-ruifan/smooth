@@ -11,9 +11,7 @@ use windows::Storage::Streams::*;
 use windows_future::{AsyncStatus, IAsyncOperation};
 
 mod netease;
-mod sources;
-pub use netease::{lyrics as netease_lyrics, online as netease_online};
-pub use sources::start;
+pub use netease::lyrics as netease_lyrics;
 
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
@@ -21,7 +19,7 @@ type Manager = GlobalSystemMediaTransportControlsSessionManager;
 #[derive(Clone, Debug)]
 pub struct Track {
     pub app: String,
-    pub netease: Option<Arc<smooth_core::netease::Recording>>,
+    pub netease: Option<smooth_core::netease::Recording>,
     pub title: String,
     pub artist: String,
     pub cover: Option<Arc<Pixels>>,
@@ -231,10 +229,10 @@ fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     }
 }
 
-static QUIET: Mutex<Vec<String>> = Mutex::new(vec![]);
-/// These players only come up when no other one plays. `Cmd::Sessions` makes it count at once.
-pub fn quiet(players: &[String]) {
-    *QUIET.lock().unwrap() = players.to_vec();
+static PREFERENCES: Mutex<(Vec<String>, bool)> = Mutex::new((vec![], false));
+/// 设置降低优先级的播放器和歌词开关。
+pub fn configure(quiet: &[String], lyrics: bool) {
+    *PREFERENCES.lock().unwrap() = (quiet.to_vec(), lyrics);
 }
 /// Whose music to follow. Windows says who is `current`; if that is a quiet one, whoever plays comes first, or the one `before`.
 fn follow<'a>(current: &'a str, before: &'a str, players: &'a [Player], quiet: &[String]) -> &'a str {
@@ -316,7 +314,7 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), all: &[Sessio
     })
 }
 
-fn windows_media(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
+pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("media", move || {
@@ -333,6 +331,7 @@ fn windows_media(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> 
         }));
         let mut watch: Option<Watch> = None;
         let mut picked: Option<(Session, String)> = None;
+        let mut album = String::new();
         let mut song = (String::new(), String::new(), None);
         // Has a missing cover been asked for a second time?
         let mut again = false;
@@ -377,7 +376,7 @@ fn windows_media(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> 
             };
             let turn = other.is_some();
             picked = other.or(picked);
-            let quiet = QUIET.lock().unwrap().clone();
+            let (quiet, lyrics) = PREFERENCES.lock().unwrap().clone();
             if news.sessions || turn || watch.is_none() || news.players && !quiet.is_empty() {
                 let of = |app: &str| all.iter().find(|s| name(s) == app).cloned();
                 let before = watch.as_ref().map(|w| name(&w.session)).unwrap_or_default();
@@ -398,6 +397,7 @@ fn windows_media(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> 
                     news.song = true;
                 }
             }
+            let mut album_changed = false;
             if let Some(w) = &watch {
                 let s = &w.session;
                 let _ = match wish {
@@ -414,6 +414,9 @@ fn windows_media(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> 
                     if let Ok(p) = answer(s.TryGetMediaPropertiesAsync()) {
                         let title = p.Title().map(|t| t.to_string()).unwrap_or_default();
                         let artist = p.Artist().map(|t| t.to_string()).unwrap_or_default();
+                        let name = p.AlbumTitle().map(|t| t.to_string()).unwrap_or_default();
+                        album_changed = name != album;
+                        album = name;
                         let new = p.Thumbnail().ok().and_then(|t| cover(&t));
                         // Keep the same picture object when nothing changed, so nothing is redrawn.
                         let keep = song.0 == title && song.1 == artist && song.2.as_deref() == new.as_ref();
@@ -426,7 +429,10 @@ fn windows_media(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> 
             } else {
                 song = Default::default();
             }
-            let now = watch.as_ref().and_then(|w| read(&w.session, &song, &all).ok()).filter(|t| !t.title.is_empty());
+            let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, &all).ok()).filter(|t| !t.title.is_empty());
+            if let Some(t) = now.as_mut().filter(|t| lyrics && !quiet.contains(&t.app)) {
+                netease::attach(t, last.as_ref().filter(|_| !album_changed), news.song || news.sessions, |t| netease::lookup(t, &album));
+            }
             if now != last {
                 last = now.clone();
                 post(now);

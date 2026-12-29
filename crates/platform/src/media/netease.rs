@@ -1,42 +1,40 @@
-//! 读取网易云桌面版的当前曲目，控制播放并校准时间。
-mod controls;
-mod timeline;
-
-use super::{Cmd, Player, Track, QUIET};
-use crate::{audio, image, sqlite::Db, util, web, wins, Post};
-use controls::Controls;
+//! 为系统媒体会话匹配网易云歌词。
+use super::Track;
+use crate::{sqlite::Db, util, web};
 use smooth_core::{lyrics::Song, netease::Recording};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use windows::core::w;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::Media::Audio::Endpoints::IAudioMeterInformation;
-use windows::Win32::UI::WindowsAndMessaging::FindWindowExW;
 
-const APP: &str = "cloudmusic.exe";
-static ONLINE: AtomicBool = AtomicBool::new(false);
-
-pub fn online(on: bool) {
-    ONLINE.store(on, Relaxed);
+fn matches(app: &str) -> bool {
+    let id = app.rsplit('\\').next().unwrap_or_default();
+    ["cloudmusic.exe", "cloudmusic", "netease.cloudmusic"].iter().any(|v| id.eq_ignore_ascii_case(v))
+        || id.split_once('_').is_some_and(|(name, _)| name.eq_ignore_ascii_case("netease.cloudmusic"))
 }
 
-pub(super) fn matches(app: &str) -> bool {
-    let id = app.rsplit('\\').next().unwrap_or_default().to_ascii_lowercase();
-    matches!(id.as_str(), "cloudmusic.exe" | "cloudmusic" | "netease.cloudmusic") || id.starts_with("netease.cloudmusic_")
+/// 复用同一首歌的匹配结果，进度和播放状态更新时跳过磁盘读取。
+pub(super) fn attach(track: &mut Track, last: Option<&Track>, refresh: bool, lookup: impl FnOnce(&Track) -> Option<Recording>) {
+    if track.duration <= 0.0 || !matches(&track.app) {
+        return;
+    }
+    let same = last.filter(|p| p.app == track.app && p.title == track.title && p.artist == track.artist && p.duration == track.duration);
+    track.netease = match same {
+        Some(prev) if prev.netease.is_some() || !refresh => prev.netease,
+        _ => lookup(track),
+    };
 }
 
 fn root() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"NetEase\CloudMusic"))
 }
 
-fn latest(caption: &str) -> Option<Recording> {
-    let db = Db::open(&root()?.join(r"Library\webdb.dat"))?;
-    let mut rows = db.rows(c"SELECT playtime, jsonStr FROM historyTracks ORDER BY playtime DESC LIMIT 1", 0)?;
-    let [time, json] = <[String; 2]>::try_from(rows.pop()?).ok()?;
-    Recording::read(&json, caption, time.parse().ok()?)
+pub(super) fn lookup(t: &Track, album: &str) -> Option<Recording> {
+    let dir = root()?;
+    let latest = || {
+        let db = Db::open(&dir.join(r"Library\webdb.dat"))?;
+        let mut rows = db.rows(c"SELECT playtime, jsonStr FROM historyTracks ORDER BY playtime DESC LIMIT 1", 0)?;
+        let [time, json] = <[String; 2]>::try_from(rows.pop()?).ok()?;
+        Recording::read(&json, &t.title, &t.artist, album, t.duration, time.parse().ok()?)
+    };
+    latest().or_else(|| Recording::queued(&util::read(dir.join(r"webdata\file\playingList"))?, &t.title, &t.artist, album, t.duration))
 }
 
 /// 只用本次播放刚生成的唯一歌词文件，短时间连续切歌时按歌曲 ID 查询。
@@ -62,212 +60,44 @@ pub fn lyrics(song: &Recording) -> Option<Song> {
     })
 }
 
-fn window() -> Option<HWND> {
-    let h = unsafe { FindWindowExW(None, None, w!("OrpheusBrowserHost"), None).ok()? };
-    matches(&util::process_path(wins::pid(h))?).then_some(h)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
 
-fn elapsed(started_ms: i64, duration: f64) -> f64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
-    let age = now.saturating_sub(started_ms) as f64 / 1000.0;
-    if (0.0..duration).contains(&age) { age } else { 0.0 }
-}
-
-fn reset(t: &mut Track, value: f64, playing: bool) {
-    t.position = value.clamp(0.0, t.duration);
-    t.playing = playing;
-    t.at = Instant::now();
-}
-
-struct Watch {
-    h: HWND,
-    pid: u32,
-    key: u64,
-    controls: Option<Controls>,
-    meter: Option<IAudioMeterInformation>,
-    audible: Instant,
-    caption: String,
-    track: Option<Track>,
-    retry: Instant,
-    calibrate: Instant,
-    buttons: bool,
-    seekable: bool,
-    discover: Instant,
-    cover: Option<Receiver<Option<image::Pixels>>>,
-}
-
-impl Watch {
-    fn new(h: HWND, key: u64) -> Self {
-        let now = Instant::now();
-        Self {
-            h, pid: wins::pid(h), key, controls: Controls::new(), meter: None, audible: now,
-            caption: String::new(), track: None, retry: now, calibrate: now, cover: None, buttons: false, seekable: false, discover: now,
+    fn track(app: &str) -> Track {
+        Track {
+            app: app.into(), title: "A".into(), artist: "B".into(), cover: None, duration: 180.0, position: 12.0, at: Instant::now(),
+            playing: true, can_next: true, can_prev: true, can_seek: true, source: Some(0), sources: 1, netease: None,
         }
     }
 
-    fn playing(&mut self, changed: bool) -> (bool, bool) {
-        let now = Instant::now();
-        let state = self.controls.as_mut().and_then(|c| {
-            if controls::hidden(self.h) || !changed && now < self.discover {
-                return None;
-            }
-            c.playing(self.h).or_else(|| if !self.buttons { c.reveal(self.h) } else { None })
-        });
-        if let Some(playing) = state {
-            self.buttons = true;
-            if playing {
-                self.audible = Instant::now();
-            } else {
-                self.audible = now - Duration::from_secs(2);
-            }
-            return (playing, true);
-        }
-        if now >= self.discover {
-            self.discover = now + Duration::from_millis(1200);
-        }
-        if self.meter.is_none() {
-            self.meter = audio::player_meter(self.pid);
-        }
-        match self.meter.as_ref().map(|m| unsafe { m.GetPeakValue() }) {
-            Some(Ok(v)) if v > 0.00001 => self.audible = Instant::now(),
-            Some(Err(_)) => self.meter = None,
-            _ => {}
-        }
-        (self.audible.elapsed() < Duration::from_millis(1200), false)
+    #[test]
+    fn netease_keeps_smtc_controls_and_timeline() {
+        let mut current = track("cloudmusic.exe");
+        let before = current.clone();
+        attach(&mut current, None, true, |_| Some(Recording { id: 7, started_ms: 100, duration: 180.1 }));
+        assert_eq!(current.netease.take().unwrap().id, 7);
+        assert_eq!(current, before);
+        assert_eq!((current.position, current.at), (before.position, before.at));
+        let mut other = track("other.exe");
+        attach(&mut other, None, true, |_| panic!());
+        assert!(other.netease.is_none());
     }
 
-    fn command(&mut self, cmd: Cmd) {
-        if self.caption != wins::title(util::id(self.h)) || wins::pid(self.h) != self.pid {
-            return;
-        }
-        if let Cmd::Preview(key, _) = cmd {
-            if key != self.key {
-                return;
-            }
-        }
-        controls::with_controls(self.h, || self.operate(cmd));
+    #[test]
+    fn netease_skips_lookup_on_pause_and_seek() {
+        let mut prev = track("CloudMusic.EXE");
+        let mut next = prev.clone();
+        next.playing = false;
+        next.position = 91.0;
+        attach(&mut next, Some(&prev), false, |_| panic!());
+        let song = Recording { id: 23, started_ms: 42, duration: 180.0 };
+        prev.netease = Some(song);
+        attach(&mut next, Some(&prev), false, |_| panic!());
+        assert_eq!(next.netease, Some(song));
+        next.title = "C".into();
+        attach(&mut next, Some(&prev), true, |_| Some(Recording { id: 27, ..song }));
+        assert_eq!(next.netease.unwrap().id, 27);
     }
-
-    fn operate(&mut self, cmd: Cmd) {
-        let (Some(t), Some(c)) = (&mut self.track, &mut self.controls) else { return };
-        self.discover = Instant::now();
-        let Some(playing) = c.playing(self.h).or_else(|| c.reveal(self.h)) else { return };
-        if self.caption != wins::title(util::id(self.h)) || wins::pid(self.h) != self.pid {
-            return;
-        }
-        if t.duration > 0.0 && matches!(cmd, Cmd::Toggle | Cmd::Preview(_, super::Button::Pause | super::Button::Play)) {
-            if let Some(f) = c.fraction(self.h) {
-                reset(t, f * t.duration, playing);
-            }
-        }
-        if let Cmd::Seek(to) = cmd {
-            if t.can_seek && c.seek(self.h, to / t.duration).is_some() {
-                reset(t, to, t.playing);
-            }
-        } else if c.press(cmd).is_some() && matches!(cmd, Cmd::Toggle | Cmd::Preview(_, super::Button::Pause | super::Button::Play)) {
-            std::thread::sleep(Duration::from_millis(120));
-            if let Some(playing) = c.playing(self.h) {
-                reset(t, t.now(), playing);
-                self.audible = if playing { Instant::now() } else { Instant::now() - Duration::from_secs(2) };
-            }
-        }
-        self.calibrate = Instant::now() + Duration::from_millis(700);
-    }
-
-    fn read(&mut self) -> Option<(Player, Track)> {
-        let caption = wins::title(util::id(self.h));
-        let (title, artist) = caption.rsplit_once(" - ").filter(|(t, a)| !t.is_empty() && !a.is_empty())?;
-        let now = Instant::now();
-        let changed = self.caption != caption;
-        let (playing, controls) = self.playing(changed);
-        let due = now >= self.retry && self.track.as_ref().is_none_or(|t| t.netease.as_ref().is_none_or(|r| r.started_ms == 0) || t.now() >= t.duration);
-        if changed || due {
-            let recording = latest(&caption).or_else(|| {
-                if changed { return None }
-                Recording::queued(&util::read(root()?.join(r"webdata\file\playingList"))?, &caption)
-            }).map(Arc::new);
-            self.retry = now + if changed { Duration::from_millis(300) } else { Duration::from_secs(5) };
-            if changed || recording.is_some() && self.track.as_ref().and_then(|t| t.netease.as_ref()) != recording.as_ref() {
-                let duration = recording.as_ref().map_or(0.0, |r| r.duration);
-                self.track = Some(Track {
-                    app: APP.into(),
-                    title: recording.as_ref().map_or_else(|| title.into(), |r| r.title.clone()),
-                    artist: recording.as_ref().map_or_else(|| artist.into(), |r| r.artist.clone()),
-                    cover: None, playing, duration, at: now,
-                    position: recording.as_ref().map_or(0.0, |r| elapsed(r.started_ms, duration)),
-                    netease: recording, can_next: controls, can_prev: controls, can_seek: false, source: None, sources: 1,
-                });
-                self.caption = caption;
-                self.cover = None;
-                self.calibrate = now;
-            }
-        }
-        let t = self.track.as_mut()?;
-        if t.playing != playing {
-            reset(t, t.now(), playing);
-            self.calibrate = now;
-        }
-        let c = self.controls.as_ref();
-        let hidden = controls::hidden(self.h);
-        t.can_next = self.buttons || hidden && self.controls.is_some();
-        t.can_prev = t.can_next;
-        if controls {
-            self.seekable = c.is_some_and(|c| c.bar(self.h).is_some());
-        }
-        t.can_seek = (self.seekable || hidden && self.controls.is_some()) && t.duration > 0.0;
-        if controls && t.can_seek && now >= self.calibrate {
-            let foreground = wins::foreground() == util::id(self.h);
-            self.calibrate = now + Duration::from_secs(if foreground { 2 } else { 12 });
-            if let Some(f) = c.and_then(|c| c.fraction(self.h)) {
-                reset(t, f * t.duration, playing);
-            }
-        }
-        if self.cover.is_none() && ONLINE.load(Relaxed) && !QUIET.lock().unwrap().contains(&t.app) {
-            if let Some(url) = t.netease.as_ref().and_then(|r| r.cover.clone()) {
-                let (tx, rx) = channel();
-                util::thread("netease cover", move || {
-                    let _ = tx.send(web::fetch(&url, 2 << 20, |_| {}).ok().and_then(|bytes| image::decode(&bytes, 400).ok()));
-                });
-                self.cover = Some(rx);
-            }
-        }
-        if let Some(Ok(cover)) = self.cover.as_ref().map(Receiver::try_recv) {
-            t.cover = cover.map(Arc::new);
-        }
-        let player = Player { key: self.key, app: t.app.clone(), playing, can_play_pause: t.can_next, can_next: t.can_next, can_prev: t.can_prev };
-        Some((player, t.clone()))
-    }
-}
-
-pub(super) fn start(post: Post<Option<(Player, Track)>>) -> Sender<Cmd> {
-    let (tx, rx) = channel();
-    util::thread("netease", move || {
-        let mut watch: Option<Watch> = None;
-        let mut last = None;
-        let mut key = u64::MAX;
-        loop {
-            let h = window();
-            if watch.as_ref().map(|w| (w.h, w.pid)) != h.map(|h| (h, wins::pid(h))) {
-                key -= 1;
-                watch = h.map(|h| Watch::new(h, key));
-            }
-            let next = watch.as_mut().and_then(Watch::read);
-            if next != last {
-                last = next.clone();
-                post(next);
-            }
-            let delay = if watch.is_some() { 350 } else { 3000 };
-            match rx.recv_timeout(Duration::from_millis(delay)) {
-                Ok(cmd) => {
-                    if let Some(w) = &mut watch {
-                        w.command(cmd);
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
-            }
-        }
-    });
-    tx
 }

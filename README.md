@@ -218,7 +218,7 @@ else talks to the network only once you switch it on:
 | Weather, and the air if you ask for it | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |
-| Lyrics | NetEase artwork and uncached lyrics by ID from NetEase. For missing lyrics and other players, title and artist to [LRCLIB](https://lrclib.net) |
+| Lyrics | Uncached NetEase lyrics by song ID from NetEase. For missing lyrics and other players, title and artist to [LRCLIB](https://lrclib.net) |
 | AI plan limits | the `https://` addresses you add, if any |
 
 Login codes are found by looking at notifications on your computer, stay there, and are never written to the disk unless you

@@ -459,8 +459,7 @@ impl App {
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         st.installed = crate::install::installed();
-        media::quiet(&st.cfg.pill.quiet);
-        media::netease_online(st.cfg.pill.music && st.cfg.pill.lyrics && !run.hands_off);
+        media::configure(&st.cfg.pill.quiet, st.cfg.pill.music && st.cfg.pill.lyrics && !run.hands_off);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -2150,7 +2149,7 @@ impl App {
         if self.songs.len() > 200 {
             self.songs.clear();
         }
-        let recording = t.netease.clone();
+        let recording = t.netease;
         if recording.is_some() || url.is_some() {
             self.songs.insert(key.clone(), None);
             jobs::songs(&self.link, key, url, recording);
@@ -3434,8 +3433,8 @@ impl App {
         if !now.alerts.shots || !now.feeds.clipboard {
             self.drop_shot();
         }
-        if was.pill.quiet != now.pill.quiet {
-            media::quiet(&now.pill.quiet);
+        if was.pill.quiet != now.pill.quiet || was.pill.music != now.pill.music || was.pill.lyrics != now.pill.lyrics {
+            media::configure(&now.pill.quiet, now.pill.music && now.pill.lyrics && !self.run.hands_off);
             let _ = self.to.media.send(media::Cmd::Sessions);
         }
         if was.alerts.downloads != now.alerts.downloads {
@@ -3445,7 +3444,6 @@ impl App {
             }
         }
         if was.pill != now.pill {
-            media::netease_online(now.pill.music && now.pill.lyrics && !self.run.hands_off);
             self.lyrics();
         }
         self.st.stash.most = Some(now.feeds.remember);
@@ -3674,13 +3672,11 @@ mod tests {
     fn netease_lyrics_are_cached_per_recording() {
         let mut t = crate::state::tests::track("cloudmusic.exe", true);
         let key = song_key(&t);
-        let recording = smooth_core::netease::Recording {
-            title: t.title.clone(), artist: t.artist.clone(), album: String::new(), id: 17, started_ms: 100, duration: t.duration, cover: None,
-        };
-        t.netease = Some(std::sync::Arc::new(recording.clone()));
+        let recording = smooth_core::netease::Recording { id: 17, started_ms: 100, duration: t.duration };
+        t.netease = Some(recording);
         assert_ne!(song_key(&t), key);
         let first = song_key(&t);
-        t.netease = Some(std::sync::Arc::new(smooth_core::netease::Recording { id: 21, ..recording }));
+        t.netease = Some(smooth_core::netease::Recording { id: 21, ..recording });
         assert_ne!(song_key(&t), first);
     }
 
