@@ -1070,7 +1070,7 @@ impl Default for Bar {
             line: false,
             reserve_space: true,
             distance: 8.0,
-            backing: Backing::Off,
+            backing: Backing::Filled,
             icon_size: 26.0,
             magnify: true,
             growth: 1.4,
@@ -1371,6 +1371,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn maximised_backing_is_the_default_but_respects_saved_choices() {
+        assert_eq!(Config::default().bar.backing, Backing::Filled);
+        assert_eq!(Config::parse("[bar]\nreserve_space = true").bar.backing, Backing::Filled);
+        for (name, backing) in [("off", Backing::Off), ("filled", Backing::Filled), ("always", Backing::Always)] {
+            assert_eq!(Config::parse(&format!("[bar]\nbacking = '{name}'")).bar.backing, backing);
+        }
+    }
+
     #[test]
     fn a_reset_touches_only_what_it_names() {
         let mut c = Config::default();

@@ -9,8 +9,8 @@ use crate::win;
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, Glass, GlassStyle, Layer, Shape, Thumbs};
-use smooth_core::color::Color;
-use smooth_core::config::{Backing, Corner, Edge, Island, StartAt, SwitcherAt, TrayDrop};
+use smooth_core::color::{rgb, Color, Palette};
+use smooth_core::config::{Backing, Corner, Edge, Glass as Material, Island, StartAt, SwitcherAt, TrayDrop};
 use smooth_core::{rect, Rect};
 use smooth_motion::Motion;
 use smooth_platform::taskbar::Strip;
@@ -152,6 +152,35 @@ pub enum Slot {
 
 /// How often to ask again for the same strip. Explorer may have its reasons, and asking moves maximised windows.
 const STRIP_TRIES: u8 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Band {
+    Hidden,
+    Frosted,
+    Joined,
+}
+
+impl Band {
+    /// 只在当前屏幕显示任务栏时铺底，保留最大化时的独立分块。
+    pub(crate) fn for_screen(backing: Backing, filled: bool, kept_off: bool, side: Side) -> Self {
+        match backing {
+            _ if kept_off || side != Side::Here => Self::Hidden,
+            Backing::Filled if filled => Self::Frosted,
+            Backing::Always => Self::Joined,
+            _ => Self::Hidden,
+        }
+    }
+}
+
+/// 只压暗底层壁纸，保留系统高对比度配色。
+pub(crate) fn band_palette(backing: Backing, pal: Palette) -> Palette {
+    if backing != Backing::Filled || pal.edge.is_some() {
+        return pal;
+    }
+    let tint = rgb(0x0c111b).alpha(0.60);
+    let clear = Color::BLACK.alpha(0.0);
+    Palette { tint: (tint, tint), rim: (clear, clear), ..pal }
+}
 
 /// Whether to ask Explorer for the strip once more. It gets a few tries, and all of them again once the strip has held.
 fn ask_again(tries: &mut u8, lost: bool) -> bool {
@@ -356,19 +385,21 @@ impl Overlay {
         (x, y, RECT { left, top, right, bottom })
     }
 
-    /// Glass made of a blurred picture of the wallpaper; `None` for live blur or a plain colour.
-    pub fn restyle(&mut self, st: &State, motion: Motion, solid: bool, wall: Option<&Rc<Bitmap>>) -> Result<()> {
-        let backdrop = match wall {
-            _ if solid => Backdrop::Solid,
+    /// 缓存当前屏幕的模糊壁纸，分块仍按原设置选择材质。
+    pub fn restyle(&mut self, st: &State, motion: Motion, material: Material, wall: Option<&Rc<Bitmap>>) -> Result<()> {
+        self.wall = match wall {
             Some(b) => {
                 let l = self.gfx.layer()?;
                 l.paint(b.w as f32, b.h as f32, 1.0, |p| p.image(b, p.area(), 0.0, 1.0))?;
                 l.stretch()?;
-                let brush = l.brush().cast()?;
-                self.wall = Some(l);
-                Backdrop::Wallpaper(brush)
+                Some(l)
             }
-            None => Backdrop::Live,
+            None => None,
+        };
+        let backdrop = match (material, &self.wall) {
+            (Material::Solid, _) => Backdrop::Solid,
+            (Material::Wallpaper, Some(l)) => Backdrop::Wallpaper(l.brush().cast()?),
+            _ => Backdrop::Live,
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st), st.cfg.bar.edge == Edge::Top)?;
         self.feel(st)?;
@@ -379,7 +410,7 @@ impl Overlay {
             done = done.and(s.redo(&cx, &self.style));
         }
         if let Some(b) = &self.band {
-            b.style(&self.style, &st.pal)?;
+            self.style_band(st, b)?;
         }
         self.target = None;
         if let Some((l, _)) = self.line.take() {
@@ -426,14 +457,12 @@ impl Overlay {
         self.strip_tries = 0;
     }
 
-    /// The bar is one piece now. What is full screen has nothing of the kind next to it.
+    fn band_mode(&self, st: &State) -> Band {
+        Band::for_screen(st.cfg.bar.backing, self.filled, self.kept_off, self.side)
+    }
+    /// 仅在常驻通栏模式下合并分块和点击区域。
     fn whole(&self, st: &State) -> bool {
-        let wanted = match st.cfg.bar.backing {
-            Backing::Off => false,
-            Backing::Filled => self.filled,
-            Backing::Always => !self.kept_off,
-        };
-        wanted && self.side == Side::Here
+        self.band_mode(st) == Band::Joined
     }
     /// All that is kept free for the bar, in pixels: exactly as high as `reserve` has it, or a line of the desktop would show.
     fn band_place(&self, st: &State) -> Rect {
@@ -458,12 +487,26 @@ impl Overlay {
         }
         self.feeler.SetIsVisible(live)
     }
-    /// One strip of glass with everything on it, or a piece for each island.
+    /// 使用已模糊的壁纸，加载完成前沿用当前材质。
+    fn style_band(&self, st: &State, band: &Glass) -> Result<()> {
+        if st.cfg.bar.backing != Backing::Filled {
+            return band.style(&self.style, &st.pal);
+        }
+        let backdrop = match &self.wall {
+            Some(l) => Backdrop::Wallpaper(l.brush().cast()?),
+            None => self.style.backdrop.clone(),
+        };
+        let style = GlassStyle::new(&self.gfx, backdrop, self.scale, (0.0, 0.0), self.edge == Edge::Top)?;
+        band.style(&style, &band_palette(st.cfg.bar.backing, st.pal))
+    }
+
+    /// 独立切换背景和分块，避免铺底时隐藏圆角与阴影。
     fn unite(&mut self, st: &State, motion: Motion, held: Option<Island>) -> Result<()> {
-        let (whole, time) = (self.whole(st), motion.popover());
-        if whole && self.band.is_none() {
+        let (mode, time) = (self.band_mode(st), motion.popover());
+        let visible = mode != Band::Hidden;
+        if visible && self.band.is_none() {
             let b = Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
-            b.style(&self.style, &st.pal)?;
+            self.style_band(st, &b)?;
             b.flat()?;
             self.bars.Children()?.InsertAtBottom(&b.root)?;
             self.band = Some(b);
@@ -474,7 +517,7 @@ impl Overlay {
             let r = self.band_place(st);
             let y = if st.cfg.bar.edge == Edge::Bottom { r.y } else { r.y - OVER };
             b.move_to(Shape { rect: rect(r.x - OVER, y, r.w + 2.0 * OVER, r.h + OVER), radius: 0.0 }, None)?;
-            match (whole, b.visible()) {
+            match (visible, b.visible()) {
                 (true, false) => b.fade_in(time)?,
                 (false, true) => b.fade_out(time)?,
                 _ => {}
@@ -485,7 +528,7 @@ impl Overlay {
             for (i, s) in &self.bar {
                 // A panel, a message that is higher than the strip and what hangs on the pointer have glass of their own.
                 let flat = matches!(s.what, What::Island(_)) && s.rect.h <= views::bar::PILL_H && held != Some(*i);
-                s.glass.bare(whole && flat, time)?;
+                s.glass.bare(mode == Band::Joined && flat, time)?;
             }
         }
         Ok(())
@@ -1489,6 +1532,44 @@ fn pixels(r: Rect, scale: f32, (x, y): (i32, i32)) -> Option<[i16; 4]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximised_wallpaper_keeps_islands_separate() {
+        let mode = |filled| Band::for_screen(Backing::Filled, filled, false, Side::Here);
+        assert_eq!([false, true, false].map(mode), [Band::Hidden, Band::Frosted, Band::Hidden]);
+        assert_eq!([true, false].map(mode), [Band::Frosted, Band::Hidden]);
+        assert_eq!(Band::for_screen(Backing::Off, true, false, Side::Here), Band::Hidden);
+        for filled in [false, true] {
+            assert_eq!(Band::for_screen(Backing::Always, filled, false, Side::Here), Band::Joined);
+        }
+    }
+
+    #[test]
+    fn wallpaper_yields_to_fullscreen_and_hidden_bars() {
+        for backing in [Backing::Filled, Backing::Always] {
+            assert_eq!(Band::for_screen(backing, true, true, Side::Here), Band::Hidden);
+            for side in [Side::Gone, Side::Panel, Side::Pill] {
+                assert_eq!(Band::for_screen(backing, true, false, side), Band::Hidden);
+            }
+        }
+    }
+
+    #[test]
+    fn frosted_band_softens_wallpaper_and_keeps_contrast_themes() {
+        for dark in [false, true] {
+            let pal = Palette::new(dark, rgb(0x3055aa), 0.62);
+            let band = band_palette(Backing::Filled, pal);
+            let tint = rgb(0x0c111b).alpha(0.60);
+            assert_eq!(band.tint, (tint, tint));
+            assert_eq!((band.rim.0.a, band.rim.1.a), (0.0, 0.0));
+            assert_eq!((band.dark, band.text, band.accent), (pal.dark, pal.text, pal.accent));
+            assert_eq!(band_palette(Backing::Always, pal), pal);
+            assert_eq!(band_palette(Backing::Off, pal), pal);
+            let contrast = Palette { edge: Some(pal.text), ..pal };
+            assert_eq!(band_palette(Backing::Filled, contrast), contrast);
+        }
+    }
+
     #[test]
     fn an_icon_has_a_place_on_the_desktop() {
         let icon = rect(300.0, 20.0, 24.0, 24.0);

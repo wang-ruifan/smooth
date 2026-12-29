@@ -188,6 +188,11 @@ fn replace_pictures(have: &mut HashMap<isize, Rc<Bitmap>>, new: Vec<(isize, os::
     !same
 }
 
+/// 共用每屏的模糊壁纸，关闭透明效果时跳过缓存。
+fn needs_blurred_wallpaper(glass: Glass, backing: Backing) -> bool {
+    glass == Glass::Wallpaper || glass == Glass::Live && backing == Backing::Filled
+}
+
 /// About the batteries of Bluetooth devices.
 struct Devices {
     /// Whether Windows tells about those that come and go.
@@ -1892,24 +1897,25 @@ impl App {
         }
         self.tray_pictures();
     }
-    /// Without transparency in Windows there is nothing to blur, and a contrast theme wants a plain background.
-    fn solid(&self) -> bool {
-        !self.st.look.transparency || self.st.contrast.is_some() || self.st.cfg.look.glass == Glass::Solid
-    }
-    fn wallpaper_glass(&self) -> bool {
-        self.st.cfg.look.glass == Glass::Wallpaper || (self.st.cfg.look.glass == Glass::Live && (!util::live_glass() || self.st.saving()))
+    /// 按系统透明度、高对比度和节能状态选择分块材质。
+    fn glass(&self) -> Glass {
+        match self.st.cfg.look.glass {
+            _ if !self.st.look.transparency || self.st.contrast.is_some() => Glass::Solid,
+            Glass::Live if !util::live_glass() || self.st.saving() => Glass::Wallpaper,
+            glass => glass,
+        }
     }
     pub fn restyle(&mut self) {
-        let solid = self.solid();
-        let use_wall = self.wallpaper_glass();
+        let glass = self.glass();
+        let use_wall = needs_blurred_wallpaper(glass, self.st.cfg.bar.backing);
         for s in &mut self.screens {
             let wall = self.walls.get(&s.m.id).filter(|_| use_wall);
-            let _ = s.restyle(&self.st, self.motion, solid, wall);
+            let _ = s.restyle(&self.st, self.motion, glass, wall);
         }
         self.dirty = topic::ALL;
     }
     pub fn wallpaper(&self) {
-        let glass = self.wallpaper_glass();
+        let glass = needs_blurred_wallpaper(self.glass(), self.st.cfg.bar.backing);
         // The accent colour needs the main screen only.
         let n = if glass || self.st.cfg.bar.zone(Island::Wallpaper).is_some() { self.screens.len() } else { 1 };
         let v = self.screens.iter().take(n).map(|s| (s.m.id, s.m.x, s.m.y, s.m.w, s.m.h)).collect();
@@ -2355,7 +2361,7 @@ impl App {
         }
         for s in &mut self.screens {
             // What is full screen has no bar next to it.
-            let filled = self.st.cfg.bar.backing == Backing::Filled && !covered.contains(&s.m.id) && self.st.wins.iter().any(|w| !w.minimized && wins::fills(w.hwnd, s.m.id));
+            let filled = self.st.cfg.bar.backing == Backing::Filled && !covered.contains(&s.m.id) && in_sight(&self.st.wins, &behind).any(|w| wins::fills(w.hwnd, s.m.id));
             if std::mem::replace(&mut s.filled, filled) != filled {
                 self.dirty |= topic::VIEW;
             }
@@ -3383,10 +3389,10 @@ impl App {
             self.looks = 0;
             self.later(Tick::Stats, 0);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.growth != now.bar.growth || was.bar.icon_size != now.bar.icon_size {
+        if was.bar.backing != now.bar.backing || was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.growth != now.bar.growth || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
         }
-        if now.bar.zone(Island::Wallpaper).is_some() && was.bar.zone(Island::Wallpaper).is_none() {
+        if was.bar.backing != now.bar.backing || now.bar.zone(Island::Wallpaper).is_some() && was.bar.zone(Island::Wallpaper).is_none() {
             self.wallpaper();
         }
         self.dirty = topic::ALL;
@@ -3530,6 +3536,15 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximised_frost_uses_wallpaper_even_with_live_islands() {
+        for backing in [Backing::Off, Backing::Filled, Backing::Always] {
+            assert_eq!(needs_blurred_wallpaper(Glass::Live, backing), backing == Backing::Filled);
+            assert!(needs_blurred_wallpaper(Glass::Wallpaper, backing));
+            assert!(!needs_blurred_wallpaper(Glass::Solid, backing));
+        }
+    }
 
     #[test]
     fn a_bar_next_to_a_game_is_still_measured() {

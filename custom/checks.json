@@ -1,4 +1,9 @@
 [
+  { "file": "crates/core/src/config.rs", "contains": "backing: Backing::Filled," },
+  { "file": "crates/shell/src/overlay.rs", "contains": "fn band_palette(" },
+  { "file": "crates/shell/src/app.rs", "contains": "maximised_frost_uses_wallpaper_even_with_live_islands" },
+  { "file": "crates/shell/src/overlay.rs", "contains": "maximised_wallpaper_keeps_islands_separate" },
+  { "file": "crates/shell/src/overlay.rs", "contains": "frosted_band_softens_wallpaper_and_keeps_contrast_themes" },
   { "file": "crates/shell/src/update.rs", "contains": "custom::build(&link, r.version)" },
   { "file": "crates/shell/src/update/custom.rs", "contains": "SMOOTH_CUSTOM_ROOT" },
   { "file": "crates/shell/src/main.rs", "contains": "--custom-root" },

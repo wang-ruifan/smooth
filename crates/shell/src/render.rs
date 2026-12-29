@@ -1,5 +1,6 @@
 //! Draws any view into a file, without touching the screen: `smooth --render home out.png`.
 //! Used to look at the interface while working on it, and for the pictures in the docs.
+use crate::overlay::{band_palette, Band, Side};
 use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
@@ -100,7 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
         // The first pass finds out which pictures are needed.
         for _ in 0..2 {
             gfx.shared.cut();
-            let (w, h, px) = paint(&gfx, &st, &list, screen, scale, scroll)?;
+            let (w, h, px) = paint(&gfx, &st, &list, screen, scale, scroll, name == "bar-maximised")?;
             let wanted: Vec<String> = st.wanted.borrow_mut().drain().collect();
             for k in wanted {
                 let i = crate::icons::load(&k, None).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -134,7 +135,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
-        "bar" => return Some(vec![]),
+        "bar" | "bar-maximised" => return Some(vec![]),
         "bar-squares" => {
             st.cfg.bar.start_button = StartButton::Squares;
             return Some(vec![]);
@@ -800,7 +801,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
     });
     out
 }
-fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], screen: (f32, f32), scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
+fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], screen: (f32, f32), scale: f32, scroll: f32, maximised: bool) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: screen.0, h: screen.1 };
     let (w, h) = match list.first() {
@@ -819,11 +820,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], screen: (f32, f32), scale: f3
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
-                let whole = st.cfg.bar.backing == Backing::Always;
-                if whole {
+                let band = Band::for_screen(st.cfg.bar.backing, maximised, false, Side::Here);
+                let whole = band == Band::Joined;
+                if band != Band::Hidden {
+                    let pal = band_palette(st.cfg.bar.backing, st.pal);
                     let r = rect(-4.0, h - layout::strip(st), w + 8.0, layout::strip(st) + 4.0);
-                    p.fill_gradient(r, 0.0, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-                    p.stroke(r, 0.0, 1.0, st.pal.rim.0);
+                    p.fill_gradient(r, 0.0, &[(0.0, pal.tint.0), (1.0, pal.tint.1)], false);
+                    p.stroke(r, 0.0, 1.0, pal.rim.0);
                 }
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h + if whole { layout::sink(st) } else { 0.0 });
