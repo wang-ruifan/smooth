@@ -855,6 +855,7 @@ mod tests {
         st.players[1].app = app.clone();
         st.cover = Some((std::sync::Arc::new(smooth_platform::image::Pixels { w: 1, h: 1, bgra: vec![255; 4] }), smooth_compose::Bitmap::new(1, 1, vec![255; 4]), None));
         st.track = Some(smooth_platform::media::Track {
+            netease: None,
             app,
             title: "Song".into(),
             artist: String::new(),

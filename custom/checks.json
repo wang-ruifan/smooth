@@ -1,4 +1,12 @@
 [
+  { "file": "crates/core/src/netease.rs", "contains": "matches_current_title_artist_and_recording" },
+  { "file": "crates/core/src/netease.rs", "contains": "reads_only_timed_lyrics_for_the_recording" },
+  { "file": "crates/platform/src/media/sources.rs", "contains": "netease_respects_playing_selected_and_excluded_sources" },
+  { "file": "crates/platform/src/media/netease.rs", "contains": "FROM historyTracks ORDER BY playtime DESC" },
+  { "file": "crates/platform/src/media/netease/controls.rs", "contains": "btn_pc_minibar_play" },
+  { "file": "crates/platform/src/media/netease/timeline.rs", "contains": "progress_ignores_markers_and_needs_two_matching_rows" },
+  { "file": "crates/shell/src/app.rs", "contains": "netease_lyrics_are_cached_per_recording" },
+  { "file": "crates/shell/src/jobs.rs", "contains": "and_then(os::media::netease_lyrics)" },
   { "file": "crates/core/src/codex.rs", "contains": "rank_uses_all_chats_for_total_and_only_five_rows" },
   { "file": "crates/core/src/codex.rs", "contains": "recent_chats_include_small_sessions_outside_the_top_five" },
   { "file": "crates/shell/src/surface.rs", "contains": "codex_indicator_keeps_its_animation_until_the_pattern_changes" },

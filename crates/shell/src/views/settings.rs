@@ -847,7 +847,13 @@ fn pill(l: &mut List) {
         l.toggle(tr("Keys for the music"), tr("Previous, pause and next while you point at the pill"), cfg.pill.keys, |c| c.pill.keys ^= true);
         l.toggle(tr("How far the song is"), tr("A thin line at the bottom of the pill"), cfg.pill.progress, |c| c.pill.progress ^= true);
         l.toggle(tr("The player on its own"), tr("A click on the music opens only the player instead of all of Home"), cfg.pill.player, |c| c.pill.player ^= true);
-        l.toggle(tr("Lyrics"), tr("Title and artist of what plays go to lrclib.net"), cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
+        let source = match smooth_core::i18n::language_code() {
+            "zh-cn" => "向网易云请求封面和歌词，缺少歌词时用歌名和歌手查询 LRCLIB",
+            "zh-tw" => "向網易雲請求封面和歌詞，缺少歌詞時用歌名和歌手查詢 LRCLIB",
+            "en" => "NetEase covers and lyrics, or title and artist lookup at LRCLIB",
+            _ => tr("Title and artist of what plays go to lrclib.net"),
+        };
+        l.toggle(tr("Lyrics"), source, cfg.pill.lyrics, |c| c.pill.lyrics ^= true);
     }
     if st.bright.is_some() {
         l.toggle(tr("Brightness"), tr("The pill shows it instead of the Windows bubble"), cfg.pill.brightness, |c| c.pill.brightness ^= true);
@@ -1235,7 +1241,12 @@ fn privacy(l: &mut List) {
     );
     l.section(tr("What goes online"));
     l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
-    l.note(tr("Lyrics come from lrclib.net, also only if you switch them on. It is told the title and the artist of each song, once."));
+    l.note(match smooth_core::i18n::language_code() {
+        "zh-cn" => "开启歌词后，网易云歌曲按本机记录获取封面和歌词，缺少缓存时向网易云查询。其他歌曲或未匹配的歌词用歌名和歌手查询 LRCLIB。",
+        "zh-tw" => "開啟歌詞後，網易雲歌曲按本機記錄取得封面和歌詞，缺少快取時向網易雲查詢。其他歌曲或未配對的歌詞用歌名和歌手查詢 LRCLIB。",
+        "en" => "With lyrics on, Smooth requests NetEase artwork and any uncached lyrics by ID. It sends the title and artist to LRCLIB for other songs or missing lyrics.",
+        _ => tr("Lyrics come from lrclib.net, also only if you switch them on. It is told the title and the artist of each song, once."),
+    });
     l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
     l.button(tr("Settings in a file"), tr("For another PC or to be safe. The addresses of your calendars are in it too"), tr("Save…"), Act::KeepSettings);
     l.button(tr("Settings from a file"), tr("Takes the place of what is set now"), tr("Load…"), Act::LoadSettings);

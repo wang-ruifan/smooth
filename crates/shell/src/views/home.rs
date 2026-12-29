@@ -126,7 +126,8 @@ fn no_words(ui: &mut Ui, list: Rect) {
     let st = ui.st;
     // Until there is an answer it only says whose words they are going to be.
     let title = if st.lyrics.is_some() { tr("No lyrics for this song") } else { st.track.as_ref().map_or("", |t| &t.title) };
-    ui.empty(list, g::TEXT, title, tr("They come from lrclib.net"));
+    let source = if st.track.as_ref().is_some_and(|t| t.netease.is_some()) { "" } else { tr("They come from lrclib.net") };
+    ui.empty(list, g::TEXT, title, source);
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -773,6 +774,7 @@ mod tests {
         st.day = smooth_core::date::Date::new(2026, 8, 14);
         st.own = (8..14).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();
         st.track = Some(smooth_platform::media::Track {
+            netease: None,
             app: String::new(),
             title: "Song".into(),
             artist: String::new(),

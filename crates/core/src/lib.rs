@@ -25,6 +25,7 @@ pub mod keyboard;
 pub mod layout;
 pub mod looks;
 pub mod lyrics;
+pub mod netease;
 pub mod night;
 pub mod qr;
 pub mod quickadd;

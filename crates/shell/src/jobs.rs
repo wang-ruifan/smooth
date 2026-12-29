@@ -425,9 +425,17 @@ pub fn weather(link: &Link, t: &Town, air: bool) {
         link.send(Msg::Weather(turn, w))
     });
 }
-pub fn songs(link: &Link, key: String, url: String) {
+pub fn songs(link: &Link, key: String, url: Option<String>, netease: Option<Arc<smooth_core::netease::Recording>>) {
     let link = link.clone();
     thread("lyrics", move || {
+        if let Some(song) = netease.as_deref().and_then(os::media::netease_lyrics) {
+            link.send(Msg::Songs(key, Some(vec![song])));
+            return;
+        }
+        let Some(url) = url else {
+            link.send(Msg::Songs(key, Some(vec![])));
+            return;
+        };
         let found = match os::web::get(&url) {
             Ok(j) => Some(lyrics::songs(&j)),
             Err(e) if os::web::missing(&e) => Some(vec![]),

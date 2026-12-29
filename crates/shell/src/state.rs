@@ -1564,6 +1564,7 @@ pub mod tests {
     pub fn track(app: &str, playing: bool) -> os::media::Track {
         let (title, artist) = ("Northern Lights".into(), "The Quiet Hours".into());
         os::media::Track {
+            netease: None,
             app: app.into(),
             title,
             artist,

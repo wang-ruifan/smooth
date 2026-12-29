@@ -202,6 +202,22 @@ fn sessions(d: &IMMDevice) -> Vec<Session> {
     out
 }
 
+/// 查找指定播放器的音量计，供隐藏播放按钮时判断暂停状态。
+pub(crate) fn player_meter(pid: u32) -> Option<IAudioMeterInformation> {
+    unsafe {
+        let devices = enumerator().ok()?.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).ok()?;
+        for i in 0..devices.GetCount().ok()? {
+            let Ok(device) = devices.Item(i) else { continue };
+            for (session, _, _) in controls(&device).unwrap_or_default() {
+                if session.GetProcessId().ok() == Some(pid) {
+                    return session.cast().ok();
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Tracks which programs use a microphone.
 pub struct Ears {
     e: IMMDeviceEnumerator,

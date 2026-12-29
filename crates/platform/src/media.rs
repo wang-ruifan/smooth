@@ -10,12 +10,18 @@ use windows::Media::Control::*;
 use windows::Storage::Streams::*;
 use windows_future::{AsyncStatus, IAsyncOperation};
 
+mod netease;
+mod sources;
+pub use netease::{lyrics as netease_lyrics, online as netease_online};
+pub use sources::start;
+
 type Session = GlobalSystemMediaTransportControlsSession;
 type Manager = GlobalSystemMediaTransportControlsSessionManager;
 
 #[derive(Clone, Debug)]
 pub struct Track {
     pub app: String,
+    pub netease: Option<Arc<smooth_core::netease::Recording>>,
     pub title: String,
     pub artist: String,
     pub cover: Option<Arc<Pixels>>,
@@ -48,10 +54,11 @@ impl PartialEq for Track {
             (a, b) => a.is_none() && b.is_none(),
         };
         same_cover
+            && self.netease == o.netease
             && (&self.app, &self.title, &self.artist, self.playing, self.duration, self.can_next, self.can_prev, self.can_seek)
                 == (&o.app, &o.title, &o.artist, o.playing, o.duration, o.can_next, o.can_prev, o.can_seek)
             && (self.source, self.sources) == (o.source, o.sources)
-            && (self.now() - o.now()).abs() < 1.5
+            && (self.now() - o.now()).abs() < if self.netease.is_some() { 0.45 } else { 1.5 }
     }
 }
 
@@ -293,6 +300,7 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), all: &[Sessio
     let age = if playing && stamp > 1e9 { (now - stamp).clamp(0.0, 6.0 * 3600.0) } else { 0.0 };
     Ok(Track {
         app: name(s),
+        netease: None,
         title: song.0.clone(),
         artist: song.1.clone(),
         cover: song.2.clone(),
@@ -308,7 +316,7 @@ fn read(s: &Session, song: &(String, String, Option<Arc<Pixels>>), all: &[Sessio
     })
 }
 
-pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
+fn windows_media(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("media", move || {
