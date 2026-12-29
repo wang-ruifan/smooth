@@ -136,8 +136,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" | "bar-maximised" => return Some(vec![]),
-        "codex" | "codex-week" | "codex-panel" | "codex-week-panel" => {
+        "codex" | "codex-week" | "codex-panel" | "codex-week-panel" | "codex-week-recent-panel" => {
             st.accounts.retain(|p| p.id == "codex");
+            st.codex_recent = name == "codex-week-recent-panel";
             if name.starts_with("codex-week") {
                 let now = crate::views::bar::utc(st);
                 let plan = st.accounts.first_mut()?;
@@ -147,9 +148,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 week.used = 22.0;
                 week.resets_at = now + 6 * 86400 + 16 * 3600;
                 st.codex.tokens = Some(218_730_410);
-                for ((_, n), value) in st.codex.top.iter_mut().zip([120_163_040, 83_923_340, 9_372_411, 789_330, 173_450]) {
-                    *n = value;
+                for (chat, value) in st.codex.top.iter_mut().zip([120_163_040, 83_923_340, 9_372_411, 789_330, 173_450]) {
+                    chat.tokens = value;
                 }
+                st.codex.recent = st.codex.top.clone();
+                st.codex.recent.sort_by_key(|chat| std::cmp::Reverse(chat.last_active));
             }
             if name.ends_with("-panel") { What::Widget(Island::Ai) } else { What::Island(Island::Ai) }
         }
@@ -758,6 +761,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
         let mut ui = Ui::new(p, st, ctx);
         views::draw(&mut ui, w);
         out = ui.out;
+        if let Some((r, c, _)) = out.pulse {
+            p.circle(r.cx(), r.cy(), r.w / 2.0, c);
+        }
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
         }
@@ -801,6 +807,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
                     }
                 }
                 let o = ui.out;
+                if let Some((r, c, _)) = o.pulse {
+                    p.circle(r.cx(), r.cy(), r.w / 2.0, c);
+                }
                 if let Some((r, q)) = o.ring {
                     p.stroke(r, q, 2.0, st.pal.accent);
                 }
@@ -1120,12 +1129,17 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
+    let top: Vec<_> = [("Dashboard layout", 512_640, 64), ("Review pull request", 326_840, 9), ("Offline sync", 189_470, 110), ("Fix notification timing", 128_020, 2), ("Release notes", 67_840, 38)]
+        .map(|(title, tokens, ago)| smooth_core::codex::Chat { title: title.into(), tokens, last_active: utc - ago * 60 })
+        .into();
+    let mut recent = top.clone();
+    recent.sort_by_key(|chat| std::cmp::Reverse(chat.last_active));
     st.codex = smooth_core::codex::Snapshot {
         phase: Some(Phase::Working),
         count: 2,
         tokens: Some(1_264_810),
-        top: [("Dashboard layout", 512_640), ("Review pull request", 326_840), ("Offline sync", 189_470), ("Fix notification timing", 128_020), ("Release notes", 67_840)]
-            .map(|(title, n)| (title.into(), n)).into(),
+        top,
+        recent,
     };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {

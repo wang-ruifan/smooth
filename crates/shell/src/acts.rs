@@ -611,6 +611,10 @@ impl App {
                 self.st.screen_day = d.clamp(-59, 0);
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
+            Act::CodexRecent(recent) => {
+                self.st.codex_recent = recent;
+                self.dirty |= topic::VIEW | topic::LIMITS;
+            }
             Act::RunDialog => self.run_dialog(),
             Act::Terminal(admin) => {
                 self.expect();

@@ -1,5 +1,7 @@
 [
   { "file": "crates/core/src/codex.rs", "contains": "rank_uses_all_chats_for_total_and_only_five_rows" },
+  { "file": "crates/core/src/codex.rs", "contains": "recent_chats_include_small_sessions_outside_the_top_five" },
+  { "file": "crates/shell/src/surface.rs", "contains": "codex_indicator_keeps_its_animation_until_the_pattern_changes" },
   { "file": "crates/platform/src/codex.rs", "contains": "codex_reads_only_complete_records_and_follows_archives" },
   { "file": "crates/shell/src/views/bar.rs", "contains": "codex::windows(plan)" },
   { "file": "crates/shell/src/views/widgets.rs", "contains": "crate::icons::CHATGPT" },

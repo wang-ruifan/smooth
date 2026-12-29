@@ -357,6 +357,7 @@ pub enum Act {
     TrayMenu(usize),
     Wallpaper(String),
     ScreenDay(i64),
+    CodexRecent(bool),
     RunDialog,
     /// As administrator?
     Terminal(bool),
@@ -696,6 +697,7 @@ pub struct State {
     pub habits: Habits,
     pub accounts: Vec<Plan>,
     pub codex: smooth_core::codex::Snapshot,
+    pub codex_recent: bool,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
@@ -890,6 +892,7 @@ impl State {
             habits: Default::default(),
             accounts: vec![],
             codex: Default::default(),
+            codex_recent: false,
             found: Default::default(),
             github: vec![],
             update: Update::default(),

@@ -383,6 +383,9 @@ const LIMIT: f32 = 44.0;
 const LINE: f32 = 20.0;
 /// The worst that is about to happen to an account.
 fn trouble(p: &Plan, now: i64) -> Option<String> {
+    if p.id == "codex" {
+        return None;
+    }
     let soon = p.windows.iter().filter(|w| w.used < 99.5).filter_map(|w| Some((w.runs_out(now)?, w)));
     soon.min_by_key(|s| s.0).map(|(s, w)| format!("{}: {}", window_name(w), tr("at this pace runs out in {}").replace("{}", &span(s))))
 }
@@ -443,7 +446,7 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let is_codex = codex::enabled(st, p);
     if is_codex {
         h.cut_left(4.0);
-        ui.p.circle(h.x + 3.0, h.cy(), 3.0, codex::color(st));
+        codex::indicator(ui, h.x + 3.0, h.cy());
         h.cut_left(12.0);
         ui.text(&codex::status(st), h, 12.5, 400, c.dim);
     } else if p.name != p.maker {
@@ -699,6 +702,15 @@ mod tests {
     use super::*;
     use crate::ui::tests::Easel;
     use smooth_core::feeds::{Day, Sky, Weather};
+
+    #[test]
+    fn codex_skips_the_pace_warning() {
+        let mut plan = Plan { id: "codex".into(), ..Default::default() };
+        plan.windows.push(smooth_core::usage::Window { label: String::new(), length: 18000, used: 80.0, resets_at: 10000 });
+        assert!(trouble(&plan, 1000).is_none());
+        plan.id = "claude".into();
+        assert!(trouble(&plan, 1000).is_some());
+    }
 
     #[test]
     fn limits_fit_the_last_warning_and_scroll_only_at_the_screen_edge() {

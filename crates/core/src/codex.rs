@@ -2,16 +2,25 @@
 use crate::agents::Phase;
 use crate::usage::moment;
 use serde_json::Value;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 const STALE_MS: i64 = 600_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chat {
+    pub title: String,
+    pub tokens: u64,
+    pub last_active: i64,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub phase: Option<Phase>,
     pub count: usize,
     pub tokens: Option<u64>,
-    pub top: Vec<(String, u64)>,
+    pub top: Vec<Chat>,
+    pub recent: Vec<Chat>,
 }
 
 pub fn titles(index: &str) -> HashMap<String, String> {
@@ -30,6 +39,7 @@ pub struct Session {
     pub tokens: Option<u64>,
     previous: Option<(Option<u64>, Option<u64>)>,
     total: Option<u64>,
+    last_usage_ms: i64,
     activity: Option<(i64, Phase)>,
     turn: String,
     automatic: bool,
@@ -56,7 +66,7 @@ impl Session {
         self.activity.is_some_and(|(at, phase)| now - at <= STALE_MS && matches!(phase, Phase::Working | Phase::Approval))
     }
 
-    fn usage(&mut self, info: &Value, today: bool) {
+    fn usage(&mut self, info: &Value, today: bool, at: i64) {
         let tokens = |key| {
             let usage = info.get(key)?;
             let n = usage.get("total_tokens").or_else(|| usage.get("totalTokens"))?;
@@ -79,6 +89,9 @@ impl Session {
         self.total = pair.0.or(self.total);
         if today {
             self.tokens = Some(self.tokens.unwrap_or_default().saturating_add(delta));
+            if delta > 0 {
+                self.last_usage_ms = self.last_usage_ms.max(at);
+            }
         }
     }
 
@@ -120,7 +133,7 @@ impl Session {
         }
         match event {
             "token_count" => {
-                self.usage(&p["info"], today(at / 1000));
+                self.usage(&p["info"], today(at / 1000), at);
                 if let Some((last, Phase::Working)) = &mut self.activity {
                     *last = (*last).max(at);
                 }
@@ -255,18 +268,23 @@ impl Activity {
             if let Some(tokens) = s.tokens {
                 out.tokens = Some(out.tokens.unwrap_or_default().saturating_add(tokens));
                 if tokens > 0 {
-                    rows.push((id, tokens));
+                    let at = s.activity.map_or(s.last_usage_ms, |(at, _)| at.max(s.last_usage_ms));
+                    rows.push((id, tokens, at));
                 }
             }
         }
-        rows.sort_unstable_by_key(|&(id, n)| (std::cmp::Reverse(n), id));
-        for (id, tokens) in rows.into_iter().take(5) {
+        let chat = |&(id, tokens, at): &(&str, u64, i64)| {
             let title = titles.get(id).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(
                 || format!("…{}", id.chars().skip(id.chars().count().saturating_sub(8)).collect::<String>()),
                 |s| s.chars().take(128).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "),
             );
-            out.top.push((title, tokens));
-        }
+            Chat { title, tokens, last_active: at / 1000 }
+        };
+        // 分别从全部对话选取前五条。
+        rows.sort_unstable_by_key(|&(id, n, _)| (Reverse(n), id));
+        out.top = rows.iter().take(5).map(chat).collect();
+        rows.sort_unstable_by_key(|&(id, n, at)| (Reverse(at), Reverse(n), id));
+        out.recent = rows.iter().take(5).map(chat).collect();
         out
     }
 }
@@ -301,8 +319,27 @@ mod tests {
         let index = titles("{\"id\":\"chat7\",\"thread_name\":\"old\"}\ninvalid\n{\"id\":\"chat7\",\"thread_name\":\"new\"}");
         let snapshot = Activity::default().summary(1000, &sessions, &index);
         assert_eq!(snapshot.tokens, Some(28));
-        assert_eq!(snapshot.top[0], ("new".into(), 7));
-        assert_eq!(snapshot.top.iter().map(|r| r.1).collect::<Vec<_>>(), [7, 6, 5, 4, 3]);
+        assert_eq!(snapshot.top[0].title, "new");
+        assert_eq!(snapshot.top.iter().map(|r| r.tokens).collect::<Vec<_>>(), [7, 6, 5, 4, 3]);
+    }
+
+    #[test]
+    fn recent_chats_include_small_sessions_outside_the_top_five() {
+        let mut logs = Vec::new();
+        for n in 1..=7 {
+            let mut s = Session { id: format!("chat{n}"), ..Default::default() };
+            let usage = json!({"type":"token_count","info":{"total_token_usage":{"total_tokens":n}}});
+            event(&mut s, 110 - n, usage.clone());
+            event(&mut s, 120, usage);
+            logs.push(s);
+        }
+        event(&mut logs[5], 115, json!({"type":"task_complete"}));
+        let sessions = logs.iter().map(|s| (s.id.as_str(), s)).collect();
+        let snapshot = Activity::default().summary(120_000, &sessions, &HashMap::new());
+        assert_eq!(snapshot.tokens, Some(28));
+        assert_eq!(snapshot.top.iter().map(|r| r.tokens).collect::<Vec<_>>(), [7, 6, 5, 4, 3]);
+        assert_eq!(snapshot.recent.iter().map(|r| r.tokens).collect::<Vec<_>>(), [6, 1, 2, 3, 4]);
+        assert_eq!(snapshot.recent[1].last_active, 109);
     }
 
     #[test]

@@ -716,13 +716,13 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let mut any = false;
             let cfg = &st.cfg.ai;
             if let Some(plan) = codex_on_bar(st) {
-                f.gap(18.0 - before);
-                f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, codex::color(st)));
+                f.gap(16.0 - before);
+                f.add(6.0, |ui, r| codex::indicator(ui, r.cx(), r.cy()));
                 f.gap(9.0);
                 f.stacked(&codex::status(st), &format!("{} Token", codex::compact(st.codex.tokens)), f.wide("88.8M Token", 11.0, 400));
                 let now = utc(st);
-                for (label, window) in codex::windows(plan) {
-                    f.gap(17.0);
+                for (i, (label, window)) in codex::windows(plan).enumerate() {
+                    f.gap(if i == 0 { 14.0 } else { 17.0 });
                     let used = window.map(|w| w.current(now).used / 100.0);
                     f.add(24.0, |ui, r| {
                         if let Some(v) = used {

@@ -1,9 +1,9 @@
 //! A piece of glass together with what is in it. Painting happens only here; everything that
 //! moves is handed to the compositor.
 use crate::state::{Act, Field, State, What};
-use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
+use crate::ui::{draw_sprite, Ctx, Drawn, Out, Pulse, Spot, Sprite, Ui};
 use crate::views;
-use smooth_compose::glass::{fade, go, scale, zoom};
+use smooth_compose::glass::{fade, go, scale, span, ui_color, zoom};
 use smooth_compose::parts::{glide, push, soft_edges, Caret, Frame, Lens, Marquee, Verse, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
@@ -87,6 +87,65 @@ impl Drop for DragIcon {
     }
 }
 
+struct Indicator {
+    visual: ShapeVisual,
+    style: (f32, Color, Pulse),
+}
+
+impl Indicator {
+    fn new(c: &Compositor, diameter: f32, color: Color, pulse: Pulse) -> Result<Self> {
+        let visual = c.CreateShapeVisual()?;
+        visual.SetSize(Vector2 { X: diameter, Y: diameter })?;
+        let circle = c.CreateEllipseGeometry()?;
+        let radius = Vector2 { X: diameter / 2.0, Y: diameter / 2.0 };
+        circle.SetRadius(radius)?;
+        circle.SetCenter(radius)?;
+        let shape = c.CreateSpriteShapeWithGeometry(&circle)?;
+        shape.SetFillBrush(&c.CreateColorBrushWithColor(ui_color(color))?)?;
+        visual.Shapes()?.Append(&shape)?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        match pulse {
+            Pulse::Breathe => {
+                let linear = c.CreateLinearEasingFunction()?;
+                a.InsertKeyFrame(0.0, 1.0)?;
+                a.InsertKeyFrameWithEasingFunction(0.5, 0.25, &linear)?;
+                a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &linear)?;
+                a.SetDuration(span(Duration::from_millis(1300)))?;
+            }
+            Pulse::Double => {
+                let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 0.6, Y: 1.0 })?;
+                a.InsertKeyFrame(0.0, 0.3)?;
+                for (at, opacity) in [(0.1, 1.0), (0.2, 0.3), (0.3, 1.0), (0.4, 0.3), (1.0, 0.3)] {
+                    a.InsertKeyFrameWithEasingFunction(at, opacity, &ease)?;
+                }
+                a.SetDuration(span(Duration::from_secs(2)))?;
+            }
+        }
+        a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+        visual.StartAnimation(h!("Opacity"), &a)?;
+        Ok(Self { visual, style: (diameter, color, pulse) })
+    }
+
+    // 复用指示灯，避免刷新用量时重启动画。
+    fn sync(slot: &mut Option<Self>, cx: &Cx, kids: &VisualCollection, spec: Option<(Rect, Color, Pulse)>) -> Result<()> {
+        let style = spec.map(|(r, color, pulse)| (r.w * cx.scale, color, pulse));
+        if slot.as_ref().map(|light| light.style) != style {
+            if let Some(old) = slot.take() {
+                kids.Remove(&old.visual)?;
+            }
+            if let Some((diameter, color, pulse)) = style {
+                let light = Self::new(&cx.gfx.compositor, diameter, color, pulse)?;
+                kids.InsertAtTop(&light.visual)?;
+                *slot = Some(light);
+            }
+        }
+        if let (Some(light), Some((r, _, _))) = (slot, spec) {
+            light.visual.SetOffset(Vector3 { X: r.x * cx.scale, Y: r.y * cx.scale, Z: 0.0 })?;
+        }
+        Ok(())
+    }
+}
+
 /// The scrolled part. It is painted in strips, and only the ones near the view exist.
 struct Body {
     clip: ContainerVisual,
@@ -98,6 +157,7 @@ struct Body {
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
+    indicator: Option<Indicator>,
     /// The mark that shows how far down the list is.
     thumb: SpriteVisual,
     /// The pointer is at it, so it stays in sight and can be dragged.
@@ -150,6 +210,7 @@ impl Body {
             ring: None,
             focus: None,
             caret: None,
+            indicator: None,
             thumb,
             held: false,
             area,
@@ -226,6 +287,7 @@ impl Body {
                 }
             }
         }
+        Indicator::sync(&mut self.indicator, cx, &kids, self.out.pulse)?;
         match (self.out.caret, &self.caret) {
             (Some(r), Some(c)) => c.place(px(r, k))?,
             (Some(r), None) => {
@@ -462,6 +524,7 @@ pub struct Page {
     ring: Option<Frame>,
     focus: Option<Frame>,
     caret: Option<Caret>,
+    indicator: Option<Indicator>,
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
     verse: Option<(Rect, String, Verse)>,
@@ -498,6 +561,7 @@ impl Page {
             ring: None,
             focus: None,
             caret: None,
+            indicator: None,
             wave: None,
             marquee: None,
             verse: None,
@@ -641,6 +705,7 @@ impl Page {
                 }
             }
         }
+        Indicator::sync(&mut self.indicator, cx, &kids, self.out.pulse)?;
         match self.out.wave {
             Some((r, c)) => {
                 let r = px(r, k);
@@ -1318,6 +1383,29 @@ fn hover_neighbors(a: Rect, r: Rect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_indicator_keeps_its_animation_until_the_pattern_changes() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let st = state();
+        let gfx = &easel.gfx;
+        let lens = Lens::new(gfx).unwrap();
+        let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: screen(1080.0), scale: 1.25, lens: &lens };
+        let host = gfx.compositor.CreateContainerVisual().unwrap();
+        let kids = host.Children().unwrap();
+        let mut slot = None;
+        let dot = |x, pulse| Some((rect(x, 10.0, 6.0, 6.0), st.pal.good, pulse));
+        Indicator::sync(&mut slot, &cx, &kids, dot(16.0, Pulse::Breathe)).unwrap();
+        let first = slot.as_ref().unwrap().visual.clone();
+        Indicator::sync(&mut slot, &cx, &kids, dot(20.0, Pulse::Breathe)).unwrap();
+        assert_eq!(slot.as_ref().unwrap().visual, first);
+        Indicator::sync(&mut slot, &cx, &kids, dot(20.0, Pulse::Double)).unwrap();
+        assert_ne!(slot.as_ref().unwrap().visual, first);
+        assert_eq!(kids.Count().unwrap(), 1);
+        Indicator::sync(&mut slot, &cx, &kids, None).unwrap();
+        assert_eq!(kids.Count().unwrap(), 0);
+    }
+
     #[test]
     fn tray_hover_slides_in_both_directions_at_110_dpi() {
         let [a, b, c] = [5.0, 37.0, 69.0].map(|x| px(rect(x, 0.0, 32.0, 32.0), 110.0 / 96.0));

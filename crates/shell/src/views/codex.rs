@@ -1,19 +1,19 @@
 //! 汇总 Codex 状态、额度和对话排行的显示内容。
 use super::bar::{limit, percent, utc};
 use crate::state::{Act, State};
-use crate::ui::{tenths, Role, Ui};
+use crate::ui::{tenths, Pulse, Role, Ui};
 use smooth_core::agents::Phase;
-use smooth_core::color::Color;
+use smooth_core::codex::Chat;
 use smooth_core::date::{minutes, Date, DAY};
 use smooth_core::i18n::{language_code, span, tr};
 use smooth_core::usage::{Plan, Window};
-use smooth_core::Rect;
+use smooth_core::{rect, Rect};
 use smooth_platform::util::to_local;
 
 const FIVE: i64 = 5 * 3600;
 const WEEK: i64 = 7 * DAY;
 const ROW: f32 = 38.0;
-const HEADER: f32 = 28.0;
+const HEADER: f32 = 40.0;
 
 pub fn enabled(st: &State, plan: &Plan) -> bool {
     st.cfg.ai.codex && plan.id == "codex"
@@ -138,13 +138,18 @@ pub fn detail(st: &State, plan: &Plan) -> String {
     parts.join("  ·  ")
 }
 
-pub fn color(st: &State) -> Color {
-    let c = st.pal;
-    match st.codex.phase {
-        Some(Phase::Approval | Phase::Question) => c.warn,
-        Some(Phase::Failed) => c.bad,
-        Some(Phase::Working) => c.good,
-        _ => c.faint,
+pub fn indicator(ui: &mut Ui, x: f32, y: f32) {
+    let c = ui.c;
+    let (color, pulse) = match ui.st.codex.phase {
+        Some(Phase::Approval | Phase::Question) => (c.warn, Some(Pulse::Double)),
+        Some(Phase::Failed) => (c.bad, None),
+        Some(Phase::Working) => (c.good, Some(Pulse::Breathe)),
+        _ => (c.faint, None),
+    };
+    if let Some(pulse) = pulse.filter(|_| ui.st.moves() && !ui.st.saving()) {
+        ui.out.pulse = Some((rect(x - 3.0, y - 3.0, 6.0, 6.0), color, pulse));
+    } else {
+        ui.p.circle(x, y, 3.0, color);
     }
 }
 
@@ -152,8 +157,12 @@ pub fn missing_week(plan: &Plan) -> bool {
     !plan.windows.iter().any(|w| standard(w) && w.length == WEEK)
 }
 
+fn rows(st: &State) -> &[Chat] {
+    if st.codex_recent { &st.codex.recent } else { &st.codex.top }
+}
+
 pub fn height(st: &State) -> f32 {
-    HEADER + ROW * st.codex.top.len() as f32
+    HEADER + ROW * rows(st).len() as f32
 }
 
 pub fn chats(ui: &mut Ui, area: &mut Rect) {
@@ -164,7 +173,15 @@ pub fn chats(ui: &mut Ui, area: &mut Rect) {
     let width = ui.p.measure(&sum, 12.5, 600) + 8.0;
     let value = head.cut_right(width);
     ui.right(&sum, value, 12.5, 600, c.text);
-    ui.text(tr("Today's chats"), head, 12.5, 600, c.dim);
+    let sorts: [(String, bool, Act); 2] = [
+        (tr("Usage").into(), !st.codex_recent, Act::CodexRecent(false)),
+        (tr("Latest").into(), st.codex_recent, Act::CodexRecent(true)),
+    ];
+    let tabs = sorts.iter().map(|(s, _, _)| ui.p.measure(s, 12.5, 600)).fold(26.0, f32::max) * 2.0 + 40.0;
+    let title = tr("Today's chats");
+    let title = if ui.p.measure(title, 12.5, 600) + tabs + 18.0 <= head.w { title } else { tr("Today") };
+    ui.text(title, head.cut_left((ui.p.measure(title, 12.5, 600) + 12.0).min(head.w * 0.5)), 12.5, 600, c.dim);
+    ui.segments(head.cut_left(tabs.min(head.w)).inset(0.0, 5.0), &sorts);
     if let Some(n) = st.codex.tokens {
         let spot = ui.spot(value, tr("Today's chats"), 0.0, Act::None);
         (spot.role, spot.value, spot.glow) = (Role::Progress, 1.0, None);
@@ -172,17 +189,23 @@ pub fn chats(ui: &mut Ui, area: &mut Rect) {
         spot.tip = Some(spot.detail.clone());
     }
     let total = st.codex.tokens.unwrap_or_default().max(1) as f32;
-    for (i, (title, tokens)) in st.codex.top.iter().enumerate() {
+    let time_width = if st.codex_recent { ui.p.measure(&st.clock(12 * 60 + 58), 12.0, 400) + 12.0 } else { 0.0 };
+    for (i, Chat { title, tokens, last_active }) in rows(st).iter().enumerate() {
         let full = area.cut_top(ROW);
         let mut row = full;
         let n = amount(*tokens);
         let width = ui.p.measure(&n, 12.5, 600) + 9.0;
-        ui.text(&(i + 1).to_string(), row.cut_left(22.0), 12.5, 400, c.faint);
+        let when = st.clock(minutes(to_local(*last_active)));
+        if st.codex_recent {
+            ui.text(&when, row.cut_left(time_width), 12.0, 400, c.dim);
+        } else {
+            ui.text(&(i + 1).to_string(), row.cut_left(22.0), 12.5, 400, c.faint);
+        }
         ui.right(&n, row.cut_right(width), 12.5, 600, c.text);
         ui.text(title, row, 13.0, 400, c.text);
         let spot = ui.spot(full, title, 0.0, Act::None);
         (spot.role, spot.value, spot.glow) = (Role::Progress, *tokens as f32 / total, None);
-        spot.detail = format!("{} Token · {}", exact(*tokens), percent(spot.value));
+        spot.detail = format!("{when} · {} Token · {}", exact(*tokens), percent(spot.value));
         spot.tip = Some(format!("{title} · {}", spot.detail));
     }
 }
@@ -224,6 +247,25 @@ mod tests {
     }
 
     #[test]
+    fn codex_indicator_respects_activity_and_motion_settings() {
+        use smooth_core::config::{Animations, Saving};
+        let mut st = state();
+        let easel = Easel::new();
+        let pulse = |st: &State| easel.draw(st, screen(1080.0), (24.0, 24.0), |ui| indicator(ui, 12.0, 12.0)).pulse.map(|p| p.2);
+        st.codex.phase = Some(Phase::Working);
+        assert_eq!(pulse(&st), Some(Pulse::Breathe));
+        st.codex.phase = Some(Phase::Idle);
+        assert_eq!(pulse(&st), None);
+        st.codex.phase = Some(Phase::Question);
+        assert_eq!(pulse(&st), Some(Pulse::Double));
+        st.cfg.look.animations = Animations::Off;
+        assert_eq!(pulse(&st), None);
+        st.cfg.look.animations = Animations::On;
+        st.cfg.look.saving = Saving::Always;
+        assert_eq!(pulse(&st), None);
+    }
+
+    #[test]
     fn codex_visibility_and_missing_windows() {
         let mut st = state();
         let mut plan = Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), ..Default::default() };
@@ -233,7 +275,8 @@ mod tests {
         assert!(detail(&st, &plan).contains("5h 0%"));
         st.accounts.push(plan);
         st.codex.tokens = Some(24680);
-        st.codex.top = vec![("Example".into(), 24680)];
+        st.codex.top = vec![Chat { title: "Example".into(), tokens: 24680, last_active: 1000 }];
+        st.codex.recent = st.codex.top.clone();
         let ctx = screen(1080.0);
         let easel = Easel::new();
         let draw = |st: &State| easel.draw(st, ctx, (340.0, 40.0), |ui| bar::draw(ui, Island::Ai)).spots.remove(0).detail;
@@ -247,6 +290,13 @@ mod tests {
         assert_eq!(sum.tip.as_deref(), Some("24,680 Token"));
         let chat = out.spots.iter().find(|s| s.label == "Example").unwrap();
         assert!(chat.detail.contains("24,680") && chat.r.bottom() <= body);
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::CodexRecent(false)) && matches!(s.role, Role::Radio(true))));
+        st.codex.recent[0].title = "Latest chat".into();
+        st.codex_recent = true;
+        let recent = easel.draw(&st, ctx, (w - 36.0, body), |ui| widgets::body(ui, &panel));
+        assert!(recent.spots.iter().any(|s| matches!(s.act, Act::CodexRecent(true)) && matches!(s.role, Role::Radio(true))));
+        assert!(recent.spots.iter().any(|s| s.label == "Latest chat" && s.detail.contains("24,680")));
+        assert!(!recent.spots.iter().any(|s| s.label == "Example"));
         st.cfg.ai.codex_status = false;
         assert!(!draw(&st).contains("24,680"));
         st.cfg.ai.codex_status = true;
