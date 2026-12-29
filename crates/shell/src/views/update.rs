@@ -88,7 +88,7 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     let part = match u.stage {
-        Stage::Fetching(v) => Some((v, tr("Fetching the new version"))),
+        Stage::Fetching(v) => Some((v, tr("Syncing and building"))),
         Stage::Ready => Some((1.0, tr("Starting it"))),
         _ => None,
     };
@@ -112,8 +112,13 @@ pub fn draw(ui: &mut Ui) {
         foot.cut_right(6.0);
     };
     if newer {
-        last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { tr("Update now") }, Kind::Primary, Act::Update);
-        last(tr("Not now"), Kind::Quiet, Act::Close);
+        last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { tr("Sync custom build") }, Kind::Primary, Act::Update);
+        if matches!(&u.stage, Stage::Failed(message) if message.contains("Resolve.cmd")) {
+            let helper = crate::update::source_root().join("Resolve.cmd");
+            last("Codex", Kind::Normal, Act::Url(helper.to_string_lossy().into_owned()));
+        } else {
+            last(tr("Not now"), Kind::Quiet, Act::Close);
+        }
     } else {
         last(tr("Close"), Kind::Normal, Act::Close);
     }

@@ -1,0 +1,9 @@
+[
+  { "file": "crates/shell/src/update.rs", "contains": "custom::build(&link, r.version)" },
+  { "file": "crates/shell/src/update/custom.rs", "contains": "SMOOTH_CUSTOM_ROOT" },
+  { "file": "crates/shell/src/main.rs", "contains": "--custom-root" },
+  { "file": "custom/update.ps1", "contains": "Assert-Checkout $base" },
+  { "file": "Update.cmd", "contains": "custom\\update.ps1" },
+  { "file": "Resolve.cmd", "contains": "custom\\resolve.ps1" },
+  { "file": "custom/resolve.ps1", "contains": "codex.exe" }
+]
