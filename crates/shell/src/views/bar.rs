@@ -560,32 +560,43 @@ fn traffic_curves(st: &State) -> [[f32; TRAFFIC_SAMPLES]; 2] {
     })
 }
 
+const TRAFFIC_GAP: f32 = 3.0;
+
+/// 固定曲线右端，把单位后的剩余空间留给曲线。
+fn network_columns(mut row: Rect, numbers: f32, reserve: f32, units: f32) -> [Rect; 4] {
+    let arrow = row.cut_left(10.0);
+    row.cut_left(1.0 + ((reserve - numbers) / 4.0).min(3.0));
+    let value = row.cut_left(numbers);
+    row.cut_left(2.0);
+    let unit = row.cut_left(units).offset(0.0, 0.5);
+    row.cut_left(TRAFFIC_GAP);
+    [arrow, value, unit, row.inset(0.0, 3.5)]
+}
+
 fn network(f: &mut Flow, st: &State) {
-    const PLOT: f32 = 34.0;
+    const MIN_PLOT: f32 = 34.0;
     let (c, bar) = (f.c, &st.cfg.bar);
     let [up, down] = network_speeds(st);
     let wide = wide_speed(bar);
     let parts = [&up, &down, &wide].map(|s| s.split_once(' ').unwrap_or((s, "")));
-    // 对齐两行数字，固定箭头和曲线的位置。
+    // 对齐两行数字和单位，按较宽的一行确定曲线起点。
     let numbers = parts[..2].iter().map(|(v, _)| f.wide(v, 12.5, 600)).fold(0.0, f32::max).ceil() + 1.0;
     // 预留四位数，容纳四舍五入后的 1000 Kbps。
     let reserve = numbers.max(f.wide(if bar.bits { "1000" } else { parts[2].0 }, 12.5, 600).ceil() + 1.0);
-    let units = parts.iter().map(|(_, u)| f.wide(u, 10.5, 400)).fold(0.0, f32::max).ceil() + 1.0;
+    let units = parts[..2].iter().map(|(_, u)| f.wide(u, 10.5, 400)).fold(0.0, f32::max).ceil() + 1.0;
+    let unit_reserve = units.max(f.wide(parts[2].1, 10.5, 400).ceil() + 1.0);
     let full = bar.meters == Meters::Full;
-    let gap = 1.0 + ((reserve - numbers) / 4.0).min(3.0);
-    f.add(11.0 + reserve + 2.0 + units + if full { PLOT + 3.0 } else { 0.0 }, |ui, r| {
+    f.add(11.0 + reserve + 2.0 + unit_reserve + if full { MIN_PLOT + TRAFFIC_GAP } else { 0.0 }, |ui, r| {
         let curves = full.then(|| traffic_curves(st));
         for (i, (arrow, col)) in [("↑", c.good), ("↓", c.accent)].into_iter().enumerate() {
             let (v, unit) = parts[i];
-            let mut row = r.center(r.w, 16.0).offset(0.0, if i == 0 { -8.0 } else { 8.0 });
-            ui.center(arrow, row.cut_left(10.0), 13.0, 600, col);
-            row.cut_left(gap);
-            ui.right(v, row.cut_left(numbers), 12.5, 600, c.text);
-            row.cut_left(2.0);
-            ui.text(unit, row.cut_left(units).offset(0.0, 0.5), 10.5, 400, c.dim);
+            let row = r.center(r.w, 16.0).offset(0.0, if i == 0 { -8.0 } else { 8.0 });
+            let [icon, value, label, plot] = network_columns(row, numbers, reserve, units);
+            ui.center(arrow, icon, 13.0, 600, col);
+            ui.right(v, value, 12.5, 600, c.text);
+            ui.text(unit, label, 10.5, 400, c.dim);
             if let Some(curves) = &curves {
                 let points = &curves[i];
-                let plot = row.cut_right(PLOT).inset(0.0, 3.5);
                 ui.p.chart(plot, points, 1.4, if points == &[0.0; TRAFFIC_SAMPLES] { c.track } else { col }, true);
             }
         }
@@ -1561,6 +1572,22 @@ mod tests {
                     assert_eq!(sh.cut(), Vec::<String>::new());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn network_curves_extend_left_for_short_readings() {
+        use super::*;
+        let row = rect(9.0, 4.0, 100.0, 16.0);
+        let mut previous = row.x;
+        for (numbers, units) in [(8.0, 22.0), (15.0, 22.0), (25.0, 25.0)] {
+            let [arrow, value, unit, plot] = network_columns(row, numbers, 25.0, units);
+            assert_eq!(arrow.x, row.x);
+            assert!(value.right() < unit.x);
+            assert_eq!(plot.x - unit.right(), 3.0);
+            assert!(plot.x > previous && plot.w >= 34.0);
+            assert_eq!(plot.right(), row.right());
+            previous = plot.x;
         }
     }
 
