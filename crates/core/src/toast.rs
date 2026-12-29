@@ -99,11 +99,13 @@ pub fn face(xml: &str) -> Option<Face> {
     None
 }
 
+pub const CODEX: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
+
 /// Whether it waits for an answer, as a call, an alarm and a reminder do. That takes its buttons.
 pub fn asks(aumid: &str, xml: &str) -> bool {
     let Some(scenario) = head(xml).and_then(|t| attr(t, "scenario")) else { return false };
     if scenario.eq_ignore_ascii_case("reminder") {
-        return !(aumid.eq_ignore_ascii_case("OpenAI.Codex_2p2nqsd0c76g0!App") && dismiss_only(xml));
+        return !(aumid.eq_ignore_ascii_case(CODEX) && dismiss_only(xml));
     }
     scenario.eq_ignore_ascii_case("alarm") || scenario.eq_ignore_ascii_case("incomingCall")
 }
@@ -136,6 +138,32 @@ pub fn link(xml: &str) -> Option<String> {
         return None;
     }
     attr(tag, "launch").filter(|l| is_link(l))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodexNotice {
+    Complete,
+    Reminder,
+    Unknown,
+}
+
+/// 识别 Codex 通知正文的点击参数，排除操作按钮。
+pub fn codex_notice(aumid: &str, xml: Option<&str>) -> Option<CodexNotice> {
+    if !aumid.eq_ignore_ascii_case(CODEX) {
+        return None;
+    }
+    let Some(xml) = xml else { return Some(CodexNotice::Unknown) };
+    let tag = head(xml)?;
+    let launch = attr(tag, "launch")?;
+    let id = launch.strip_prefix("type=click&tag=")?;
+    if !id.bytes().all(|b| b.is_ascii_digit()) || id.parse::<u64>().is_err() {
+        return None;
+    }
+    match attr(tag, "scenario").as_deref() {
+        Some("reminder") => Some(CodexNotice::Reminder),
+        Some("default") | None => Some(CodexNotice::Complete),
+        _ => None,
+    }
 }
 /// The same for a sender that says it only in the group of its notifications: the desktop app of Claude keeps
 /// those of one session together, and has an address for every session.
@@ -274,7 +302,7 @@ mod tests {
     }
     #[test]
     fn codex_dismiss_only_reminders_keep_the_windows_banner_hidden() {
-        let codex = "OpenAI.Codex_2p2nqsd0c76g0!App";
+        let codex = CODEX;
         let close = r#"<action activationType="system" arguments="dismiss" content="Close"/>"#;
         let reminder = |actions: &str| format!(r#"<toast scenario="reminder"><visual><text>?</text></visual><actions>{actions}</actions><audio silent="true"/></toast>"#);
         let xml = reminder(close);

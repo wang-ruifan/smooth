@@ -2,7 +2,7 @@
 use crate::sqlite::Db;
 use crate::Post;
 use smooth_core::looks::{Asks, Looks};
-use smooth_core::toast::{asks, face, lines, link, session, source, Face};
+use smooth_core::toast::{asks, codex_notice, face, lines, link, session, source, CodexNotice, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::fs::File;
@@ -17,6 +17,22 @@ use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum Link {
+    Url(String),
+    Codex { arrival_ms: i64, notice: CodexNotice },
+}
+
+/// 保留通知到达的毫秒时间，点击时再查对话。
+fn destination(sender: &str, xml: Option<&str>, group: &str, at: i64) -> Option<Link> {
+    if let Some(url) = xml.and_then(link).or_else(|| session(sender, group)) {
+        return Some(Link::Url(url));
+    }
+    let notice = codex_notice(sender, xml)?;
+    let arrival_ms = at.checked_sub(EPOCH * SECOND)? / (SECOND / 1000);
+    (arrival_ms > 0).then_some(Link::Codex { arrival_ms, notice })
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Note {
     pub id: u32,
     pub app: String,
@@ -27,7 +43,7 @@ pub struct Note {
     pub at: i64,
     pub face: Option<Face>,
     /// Where a click leads, when the notification says so.
-    pub link: Option<String>,
+    pub link: Option<Link>,
     /// The website, when a browser passes on what one of them says.
     pub source: Option<String>,
     /// The tray icon it came with, whose program wants to know about a click.
@@ -109,15 +125,16 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
         let values: Vec<(String, String)> = values.into_iter().filter_map(|r| <[String; 2]>::try_from(r).ok()).map(|[k, v]| (k, v)).collect();
         let mut lines = lines(&xml, &values);
         let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
+        let at = at.parse::<i64>().unwrap_or(0);
         out.push(Note {
             id,
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
-            link: link(&xml).or_else(|| session(&sender, &group)),
+            link: destination(&sender, Some(&xml), &group, at),
             asks: asks(&sender, &xml),
             aumid: sender,
             title,
             body: lines.join("\n"),
-            at: at.parse::<i64>().unwrap_or(0) / SECOND - EPOCH,
+            at: at / SECOND - EPOCH,
             face: face(&xml),
             source: source(&xml, &values),
             tray: None,
@@ -139,15 +156,17 @@ fn ask(n: &UserNotification) -> Result<Note> {
         }
     }
     let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
+    let aumid = info.as_ref().and_then(|i| i.AppUserModelId().ok()).map(|s| s.to_string()).unwrap_or_default();
+    let at = n.CreationTime()?.UniversalTime;
     Ok(Note {
         id: n.Id()?,
         app: info.as_ref().and_then(|i| i.DisplayInfo().ok()?.DisplayName().ok()).map(|s| s.to_string()).unwrap_or_default(),
-        aumid: info.and_then(|i| i.AppUserModelId().ok()).map(|s| s.to_string()).unwrap_or_default(),
+        link: destination(&aumid, None, "", at),
+        aumid,
         title,
         body: lines.join("\n"),
-        at: n.CreationTime()?.UniversalTime / SECOND - EPOCH,
+        at: at / SECOND - EPOCH,
         face: None,
-        link: None,
         source: None,
         // There is no telling, so Windows had better show it.
         asks: true,
@@ -297,6 +316,26 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_click_keeps_milliseconds_and_ignores_action_buttons() {
+        let codex = smooth_core::toast::CODEX;
+        let at = EPOCH * SECOND + 12345678;
+        let click = r#"<toast launch="type=click&amp;tag=18446744073709551615"><visual/></toast>"#;
+        let reminder = click.replace("<toast ", "<toast scenario='reminder' ");
+        let target = |xml| destination(codex, xml, "Notifications", at);
+        let expected = |notice| Some(Link::Codex { arrival_ms: 1234, notice });
+        assert_eq!(target(Some(click)), expected(CodexNotice::Complete));
+        assert_eq!(target(Some(&reminder)), expected(CodexNotice::Reminder));
+        assert_eq!(target(None), expected(CodexNotice::Unknown));
+        assert_eq!(destination("Other.App", Some(click), "", at), None);
+        assert_eq!(destination(codex, Some(click), "", 0), None);
+        assert_eq!(target(Some("<toast launch='type=action&amp;action=0&amp;tag=1'/>")), None);
+        assert_eq!(target(Some("<toast launch='type=click&amp;tag=1&amp;action=0'/>")), None);
+        assert_eq!(target(Some("<toast><actions><action launch='type=click&amp;tag=2'/></actions></toast>")), None);
+        assert_eq!(target(Some("<toast activationType='protocol' launch='codex://settings'/>")), Some(Link::Url("codex://settings".into())));
+        assert_eq!(destination("Claude_App", Some(click), "session-local_abc", at), Some(Link::Url("claude://code/continue?session=local_abc".into())));
+    }
 
     #[test]
     fn only_current_toasts_are_read() {

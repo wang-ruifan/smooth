@@ -393,7 +393,16 @@ impl App {
                 self.dismiss(id);
                 match note {
                     _ if home => self.open(What::Home, Some(at.monitor), None),
-                    Some(notify::Note { link: Some(l), .. }) => self.act(Act::Url(l), at),
+                    Some(notify::Note { link: Some(notify::Link::Url(l)), .. }) => self.act(Act::Url(l), at),
+                    Some(notify::Note { link: Some(notify::Link::Codex { arrival_ms, notice }), aumid, .. }) => {
+                        self.expect();
+                        self.close(false);
+                        util::thread("codex-notification", move || {
+                            if !smooth_platform::codex::notification_link(arrival_ms, notice).is_some_and(|url| util::open(&url)) {
+                                apps::launch(&aumid, false);
+                            }
+                        });
+                    }
                     Some(n) if n.tray.as_ref().is_some_and(tray::balloon_clicked) => {
                         // Not every program listens. Then its window has to do.
                         let front = wins::foreground();
