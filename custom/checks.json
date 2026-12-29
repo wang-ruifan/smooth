@@ -14,6 +14,7 @@
   { "file": "crates/shell/src/surface.rs", "contains": "codex_indicator_keeps_its_animation_until_the_pattern_changes" },
   { "file": "crates/platform/src/codex.rs", "contains": "codex_reads_only_complete_records_and_follows_archives" },
   { "file": "crates/shell/src/views/bar.rs", "contains": "codex::windows(plan)" },
+  { "file": "crates/shell/src/views/codex.rs", "contains": "codex_indicator_respects_activity_and_motion_settings" },
   { "file": "crates/shell/src/views/widgets.rs", "contains": "crate::icons::CHATGPT" },
   { "file": "crates/shell/src/views/codex.rs", "contains": "codex_chinese_token_units" },
   { "file": "crates/shell/src/app.rs", "contains": "self.watch_argus();" },

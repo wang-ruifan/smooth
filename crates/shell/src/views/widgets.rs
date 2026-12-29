@@ -452,8 +452,8 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let is_codex = codex::enabled(st, p);
     if is_codex {
         h.cut_left(4.0);
-        codex::indicator(ui, h.x + 3.0, h.cy());
-        h.cut_left(12.0);
+        codex::indicator(ui, h.cut_left(6.0));
+        h.cut_left(6.0);
         ui.text(&codex::status(st), h, 12.5, 400, c.dim);
     } else if p.name != p.maker {
         ui.text(&p.maker, h, 12.0, 400, c.faint);

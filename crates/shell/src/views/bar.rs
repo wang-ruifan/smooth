@@ -756,13 +756,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let mut any = false;
             let cfg = &st.cfg.ai;
             if let Some(plan) = codex_on_bar(st) {
-                f.gap(16.0 - before);
-                f.add(6.0, |ui, r| codex::indicator(ui, r.cx(), r.cy()));
-                f.gap(9.0);
+                f.add(16.0, codex::indicator);
+                f.gap(3.0);
                 f.stacked(&codex::status(st), &format!("{} Token", codex::compact(st.codex.tokens)), f.wide("88.8M Token", 11.0, 400));
                 let now = utc(st);
                 for (i, (label, window)) in codex::windows(plan).enumerate() {
-                    f.gap(if i == 0 { 14.0 } else { 17.0 });
+                    f.gap(if i == 0 { 8.0 } else { 12.0 });
                     let used = window.map(|w| w.current(now).used / 100.0);
                     f.add(24.0, |ui, r| {
                         if let Some(v) = used {

@@ -7,7 +7,7 @@ use smooth_core::codex::Chat;
 use smooth_core::date::{minutes, Date, DAY};
 use smooth_core::i18n::{language_code, span, tr};
 use smooth_core::usage::{Plan, Window};
-use smooth_core::{rect, Rect};
+use smooth_core::Rect;
 use smooth_platform::util::to_local;
 
 const FIVE: i64 = 5 * 3600;
@@ -138,7 +138,7 @@ pub fn detail(st: &State, plan: &Plan) -> String {
     parts.join("  ·  ")
 }
 
-pub fn indicator(ui: &mut Ui, x: f32, y: f32) {
+pub fn indicator(ui: &mut Ui, area: Rect) {
     let c = ui.c;
     let (color, pulse) = match ui.st.codex.phase {
         Some(Phase::Approval | Phase::Question) => (c.warn, Some(Pulse::Double)),
@@ -146,10 +146,15 @@ pub fn indicator(ui: &mut Ui, x: f32, y: f32) {
         Some(Phase::Working) => (c.good, Some(Pulse::Breathe)),
         _ => (c.faint, None),
     };
+    let diameter = area.w.min(10.0);
+    let dot = area.center(diameter, diameter);
+    if area.w > diameter {
+        ui.p.circle(area.cx(), area.cy(), area.w / 2.0, color.alpha(color.a * 0.16));
+    }
     if let Some(pulse) = pulse.filter(|_| ui.st.moves() && !ui.st.saving()) {
-        ui.out.pulse = Some((rect(x - 3.0, y - 3.0, 6.0, 6.0), color, pulse));
+        ui.out.pulse = Some((dot, color, pulse));
     } else {
-        ui.p.circle(x, y, 3.0, color);
+        ui.p.circle(dot.cx(), dot.cy(), dot.w / 2.0, color);
     }
 }
 
@@ -250,14 +255,20 @@ mod tests {
     fn codex_indicator_respects_activity_and_motion_settings() {
         use smooth_core::config::{Animations, Saving};
         let mut st = state();
+        st.accounts.push(Plan { id: "codex".into(), ..Default::default() });
         let easel = Easel::new();
-        let pulse = |st: &State| easel.draw(st, screen(1080.0), (24.0, 24.0), |ui| indicator(ui, 12.0, 12.0)).pulse.map(|p| p.2);
+        let ctx = screen(1080.0);
+        let pulse = |st: &State| {
+            let size = bar::size(st, &easel.gfx.shared, ctx, Island::Ai);
+            easel.draw(st, ctx, size, |ui| bar::draw(ui, Island::Ai)).pulse
+        };
+        let dot = smooth_core::rect(13.0, 15.0, 10.0, 10.0);
         st.codex.phase = Some(Phase::Working);
-        assert_eq!(pulse(&st), Some(Pulse::Breathe));
+        assert_eq!(pulse(&st), Some((dot, st.pal.good, Pulse::Breathe)));
         st.codex.phase = Some(Phase::Idle);
         assert_eq!(pulse(&st), None);
         st.codex.phase = Some(Phase::Question);
-        assert_eq!(pulse(&st), Some(Pulse::Double));
+        assert_eq!(pulse(&st), Some((dot, st.pal.warn, Pulse::Double)));
         st.cfg.look.animations = Animations::Off;
         assert_eq!(pulse(&st), None);
         st.cfg.look.animations = Animations::On;
@@ -274,6 +285,7 @@ mod tests {
         assert_eq!(windows(&plan).count(), 2);
         assert!(detail(&st, &plan).contains("5h 0%"));
         st.accounts.push(plan);
+        st.codex.phase = Some(Phase::Working);
         st.codex.tokens = Some(24680);
         st.codex.top = vec![Chat { title: "Example".into(), tokens: 24680, last_active: 1000 }];
         st.codex.recent = st.codex.top.clone();
@@ -285,6 +297,7 @@ mod tests {
         let (w, h) = widgets::size(&st, ctx, &panel);
         let (_, body) = easel.draw(&st, ctx, (w, h), |ui| widgets::draw(ui, &panel)).body.unwrap();
         let out = easel.draw(&st, ctx, (w - 36.0, body), |ui| widgets::body(ui, &panel));
+        assert_eq!(out.pulse.map(|(r, _, _)| (r.w, r.h)), Some((6.0, 6.0)));
         assert!(st.wanted.borrow().contains(crate::icons::CHATGPT));
         let sum = out.spots.iter().find(|s| s.label == tr("Today's chats")).unwrap();
         assert_eq!(sum.tip.as_deref(), Some("24,680 Token"));
