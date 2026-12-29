@@ -10,6 +10,7 @@ use crate::surface::{DragIcon, Place, Poke, Pull};
 use crate::ui::{g, Role};
 use crate::uia::Ask;
 use crate::views::topic;
+use smooth_platform::homepod::Cmd as PodCmd;
 use crate::win::{self, Button, Ev, Touch};
 use smooth_core::config::{Bar, General, Island, Scrolling, TrayDrop, Wheel};
 use smooth_core::edit::{Move, TextBox};
@@ -909,6 +910,8 @@ impl App {
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
+            Slide::Speaker(id) => self.cast(PodCmd::Speaker(id.clone(), v)),
+            Slide::Volume if self.st.homepod.remote() => self.cast(PodCmd::Volume(v)),
             Slide::Volume => {
                 if self.st.sound.muted && v > 0.0 {
                     let _ = self.to.audio.send(audio::Cmd::ToggleMute);
@@ -960,7 +963,7 @@ impl App {
             }
             // And so are the windows that end above the bar.
             (Slide::Distance | Slide::Size, _) => self.later(Tick::Settled, 300),
-            (Slide::Volume, _) if self.st.cfg.quick.chime => {
+            (Slide::Volume, _) if self.st.cfg.quick.chime && !self.st.homepod.remote() => {
                 let _ = self.to.audio.send(audio::Cmd::Chime);
             }
             _ => {}
@@ -1187,7 +1190,8 @@ impl App {
     /// Where a slider stands, if the wheel may turn it.
     fn stands(&self, s: &Slide) -> Option<f32> {
         match s {
-            Slide::Volume => Some(self.st.sound.volume),
+            Slide::Speaker(id) => self.st.homepod.cfg.speaker(id).map(|s| s.volume),
+            Slide::Volume => Some(self.st.output_level().0),
             Slide::Brightness(m) => self.st.screens.iter().find(|x| x.monitor == *m).map(|x| x.level),
             Slide::App(exe) => self.st.sound.sessions.iter().find(|x| x.exe == *exe).map(|x| x.volume),
             _ => None,
@@ -1206,6 +1210,15 @@ impl App {
     }
     /// Louder or quieter, and show how much.
     pub fn volume(&mut self, steps: i32) {
+        if self.st.homepod.remote() {
+            let level = self.st.homepod.cfg.volume() + steps as f32 / 100.0;
+            self.cast(PodCmd::Volume(level));
+            self.volume_shown();
+            return;
+        }
+        self.local_volume(steps);
+    }
+    fn local_volume(&mut self, steps: i32) {
         let _ = self.to.audio.send(audio::Cmd::Step(steps));
         self.st.sound.volume = (self.st.sound.volume + steps as f32 / 100.0).clamp(0.0, 1.0);
         if steps > 0 {
@@ -1776,6 +1789,12 @@ impl App {
                 if let Some(id) = self.st.apps_on(at.monitor).get(n).map(|t| t.id.clone()) {
                     self.act(if new { Act::NewWindow(id) } else { Act::App(id) }, at);
                 }
+            }
+            Key::VolumeUp if self.st.homepod.remote() && !self.st.homepod.cfg.volume_keys => self.local_volume(2),
+            Key::VolumeDown if self.st.homepod.remote() && !self.st.homepod.cfg.volume_keys => self.local_volume(-2),
+            Key::Mute if self.st.homepod.remote() && self.st.homepod.cfg.volume_keys => {
+                self.cast(PodCmd::Mute);
+                self.volume_shown();
             }
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),

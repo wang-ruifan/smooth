@@ -207,6 +207,7 @@ struct Devices {
 
 pub struct Services {
     pub audio: Sender<audio::Cmd>,
+    pub homepod: Option<os::homepod::Service>,
     pub media: Sender<media::Cmd>,
     pub net: Sender<net::Cmd>,
     /// While something needs them.
@@ -462,6 +463,7 @@ impl App {
         media::configure(&st.cfg.pill.quiet, st.cfg.pill.music && st.cfg.pill.lyrics && !run.hands_off);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
+            homepod: if st.cfg.quick.homepod && !run.trial && !run.hands_off { os::homepod::Service::start(link.post(Msg::HomePod)) } else { None },
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net), link.post(|()| Msg::Device)),
             notes: st.cfg.reads_notifications().then(|| notify::start(link.post(Msg::Notes))),
@@ -823,7 +825,7 @@ impl App {
             Some(What::Quick(Quick::Sound)) => true,
             Some(What::Quick(Quick::Main)) => self.st.mixer,
             Some(What::Home) => self.st.cfg.home.media && self.st.track.is_some(),
-            Some(What::Player) => true,
+            Some(What::Player | What::HomePod(_)) => true,
             _ => false,
         };
         if mixing != std::mem::replace(&mut self.mixing, mixing) {
@@ -1318,6 +1320,15 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
+            Ev::Call(Call::HomePod) if !self.st.homepod.cfg.selected.is_empty() => {
+                self.cast(os::homepod::Cmd::Select(self.st.homepod.cfg.selected.clone()));
+            }
+            Ev::Call(Call::Computer) => self.cast(os::homepod::Cmd::Computer),
+            Ev::Call(Call::AirPlay | Call::HomePod) => {
+                if self.to.homepod.is_some() {
+                    self.open(What::HomePod(PodPage::Main), None, None);
+                }
+            }
             Ev::Drop(h, load, at, files, text) => self.dropped(h, load, at, files, text),
             Ev::Drag(h, load, at) => self.dragged(h, load, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
@@ -1588,13 +1599,23 @@ impl App {
                     s.levels(&v, Duration::from_millis(60));
                 }
             }
+            Msg::HomePod(snapshot) => {
+                if self.to.homepod.is_some() {
+                    st.homepod = snapshot;
+                    let (level, _) = st.output_level();
+                    os::indicator::volume_ends(level <= 0.0 || level >= 1.0);
+                    self.dirty |= topic::SOUND | topic::PILL;
+                }
+            }
             Msg::Sound(mut s) => {
                 let louder = s.stepped.take().and_then(|(exe, v)| Some((st.owner.get(&st.wins.iter().find(|w| w.exe == exe)?.hwnd)?.clone(), v)));
                 // While a slider is being dragged it knows better.
                 let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
                 if !mine && st.sound != s {
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
-                    smooth_platform::indicator::volume_ends(s.volume <= 0.0 || s.volume >= 1.0);
+                    if !st.homepod.remote() {
+                        smooth_platform::indicator::volume_ends(s.volume <= 0.0 || s.volume >= 1.0);
+                    }
                     st.sound = s;
                     self.dirty |= topic::SOUND;
                     // The first news only says how things are.
@@ -1603,7 +1624,7 @@ impl App {
                         let (glyph, name) = (if d.headphones { g::HEADPHONES } else { g::SPEAKER }, d.name.clone());
                         self.hint(glyph, &name, "");
                     }
-                    if turned && self.bubble.1.volume(Instant::now()) {
+                    if turned && !self.st.homepod.remote() && self.bubble.1.volume(Instant::now()) {
                         self.instead_of_bubble();
                     }
                 }
@@ -2676,7 +2697,7 @@ impl App {
         });
         let island = match &what {
             What::Widget(i) => *i,
-            What::Weather | What::Calendar | What::Quick(_) => Island::Status,
+            What::Weather | What::Calendar | What::Quick(_) | What::HomePod(_) => Island::Status,
             What::Start if floats(&self.st, &what) => Island::Apps,
             What::Windows(_) => Island::Apps,
             _ => Island::Pill,
@@ -2687,7 +2708,11 @@ impl App {
                 return Some(s.island(island).unwrap_or_else(|| s.anchor(&self.st)));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
-            let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
+            let target = match what {
+                What::Quick(_) => &What::Quick(Quick::Main),
+                What::HomePod(_) => &What::HomePod(PodPage::Main),
+                _ => &what,
+            };
             let Some(bar) = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill))) else { return Some(s.anchor(&self.st)) };
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
@@ -2946,7 +2971,9 @@ impl App {
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
-        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)))))
+        self.shown.panel.as_ref().is_some_and(|p| {
+            p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)) | (What::HomePod(_), What::HomePod(_))))
+        })
     }
 
     // Things that happen to the user.
@@ -3443,6 +3470,10 @@ impl App {
                 os::downloads::watch(self.link.post(Msg::Downloaded));
             }
         }
+        if was.quick.homepod != now.quick.homepod && !self.run.trial && !self.run.hands_off {
+            self.to.homepod = if now.quick.homepod { os::homepod::Service::start(self.link.post(Msg::HomePod)) } else { None };
+            self.st.homepod = Default::default();
+        }
         if was.pill != now.pill {
             self.lyrics();
         }
@@ -3602,6 +3633,7 @@ impl App {
         self.quit = true;
     }
     fn leave(&mut self) {
+        self.to.homepod.take();
         self.end_peek();
         wins::let_banner();
         // From now on nobody is told that this copy is running, so another one can take its place.

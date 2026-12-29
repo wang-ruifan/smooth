@@ -1,0 +1,331 @@
+//! 在 Smooth 进程内发现、连接并控制 HomePod。
+mod capture;
+mod discovery;
+mod local;
+mod mix;
+mod model;
+mod playback;
+mod transport;
+pub(crate) use local::{read_level, write_level};
+
+pub use model::{app_key, Room, Route, Scene, Settings, Speaker};
+pub use transport::Failure;
+
+mod status;
+#[cfg(test)]
+mod test_receiver;
+use crate::Post;
+use discovery::Discovery;
+use playback::{Session, Stats};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Computer,
+    Connecting,
+    Playing,
+    Failed(Failure),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub cfg: Settings,
+    pub phase: Phase,
+}
+
+impl Snapshot {
+    pub fn streaming(&self) -> bool {
+        self.phase == Phase::Playing
+    }
+    pub fn preview(&mut self, cmd: &Cmd) {
+        if matches!(cmd, Cmd::Volume(_) | Cmd::Speaker(..) | Cmd::Mute | Cmd::Night) {
+            self.cfg.change(cmd.clone());
+        }
+    }
+    pub fn remote(&self) -> bool {
+        matches!(self.phase, Phase::Connecting | Phase::Playing)
+    }
+    /// 从电脑直接指定应用的音箱时，保持其他应用在本机播放。
+    fn change(&mut self, cmd: Cmd) {
+        if !self.remote() {
+            if let Cmd::Route(_, route @ (Route::Speakers(_) | Route::Selected | Route::Both)) = &cmd {
+                let ids = self.cfg.destinations(route).to_vec();
+                if !ids.is_empty() {
+                    self.cfg.change(Cmd::Select(ids));
+                    self.cfg.local_default = true;
+                }
+            }
+        }
+        self.cfg.change(cmd);
+    }
+
+    pub fn swap(&self) -> Cmd {
+        if self.remote() {
+            Cmd::Computer
+        } else {
+            Cmd::Select(self.cfg.selected.clone())
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Cmd {
+    Computer,
+    Select(Vec<String>),
+    Volume(f32),
+    Speaker(String, f32),
+    Mute,
+    Night,
+    Scene(Scene),
+    LocalDefault(bool),
+    Route(String, Route),
+    Refresh,
+    Stop,
+}
+
+impl Settings {
+    pub fn video_delay(&self) -> i32 {
+        (self.scene.latency() as i32 + self.video_extra_ms + self.buffer_ms as i32 - 20 + if self.routed() { 35 } else { 0 }).clamp(0, 10000)
+    }
+
+    fn change(&mut self, cmd: Cmd) {
+        match cmd {
+            Cmd::Computer => self.resume = false,
+            Cmd::Select(mut ids) => {
+                ids.retain(|id| self.speaker(id).is_some());
+                ids.sort();
+                ids.dedup();
+                if !ids.is_empty() {
+                    self.selected = ids;
+                    self.resume = true;
+                }
+            }
+            Cmd::Volume(value) => self.set_volume(value),
+            Cmd::Speaker(id, value) => {
+                if let Some(speaker) = self.speakers.iter_mut().find(|s| s.id == id) {
+                    speaker.volume = value.clamp(0., self.cap);
+                    self.muted = false;
+                }
+            }
+            Cmd::Mute => self.muted = !self.muted,
+            Cmd::Night => self.night = !self.night,
+            Cmd::Scene(scene) => self.scene = scene,
+            Cmd::LocalDefault(v) => self.local_default = v,
+            Cmd::Route(exe, route) => {
+                let key = app_key(&exe);
+                if let Some(name) = key.rsplit('\\').next() {
+                    self.apps.remove(name.trim_end_matches(".exe"));
+                    self.apps.remove(name);
+                }
+                if route == Route::Follow {
+                    self.apps.remove(&key);
+                } else {
+                    self.apps.insert(key, route);
+                }
+            }
+            Cmd::Refresh | Cmd::Stop => {}
+        }
+    }
+}
+
+pub struct Service {
+    tx: Sender<Cmd>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Service {
+    pub fn start(post: Post<Snapshot>) -> Option<Self> {
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::Builder::new()
+            .name("HomePod".into())
+            .spawn(move || {
+                use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
+                let initialized = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).is_ok() };
+                run(rx, post);
+                if initialized {
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self { tx, worker: Some(worker) })
+    }
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.send(Cmd::Stop);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
+    let _ = local::recover();
+    let Ok(cfg) = Settings::load() else {
+        post(Snapshot { phase: Phase::Failed(Failure::Settings), ..Default::default() });
+        return;
+    };
+    let mut state = Snapshot { cfg, phase: Phase::Computer };
+    let mut discovery = Discovery::start();
+    let mut session: Option<Session> = None;
+    let mut server = status::Server::open(state.cfg.api_port, &state);
+    let mut api_check = Instant::now();
+    let mut stats = Stats::default();
+    let mut restart = state.cfg.resume.then(Instant::now);
+    let mut mode = transport::ConnectMode::Automatic;
+    let mut retries = 0u32;
+    let mut save = Some(Instant::now());
+    let mut changed = true;
+    loop {
+        let mut publish = false;
+        if discovery.as_mut().is_some_and(|d| d.poll(&mut state.cfg)) {
+            save = Some(Instant::now());
+            changed = true;
+        }
+        if let Some(active) = &mut session {
+            if let Some(value) = active.status.try_iter().last().filter(|_| !active.cancelled()) {
+                stats = value;
+                publish = true;
+                if !state.streaming() {
+                    state.phase = Phase::Playing;
+                    changed = true;
+                }
+                if stats.feedback >= 3 {
+                    retries = 0;
+                }
+            }
+            if let Some(result) = active.finished() {
+                stats = Stats::default();
+                if !active.cancelled() {
+                    let failure = result.err().unwrap_or(Failure::Closed);
+                    state.phase = Phase::Failed(failure);
+                    if state.cfg.resume && matches!(failure, Failure::Offline | Failure::Network | Failure::Capture | Failure::Timing) {
+                        retries = retries.saturating_add(1);
+                        restart = Some(Instant::now() + Duration::from_secs((1u64 << retries.min(5)).min(30)));
+                    }
+                }
+                changed = true;
+                session = None;
+            }
+        }
+        if session.is_none() && restart.is_some_and(|time| time <= Instant::now()) {
+            restart = None;
+            if state.cfg.resume {
+                match Session::start(state.cfg.clone(), std::mem::take(&mut mode)) {
+                    Ok(s) => {
+                        session = Some(s);
+                        state.phase = Phase::Connecting;
+                    }
+                    Err(f) => state.phase = Phase::Failed(f),
+                }
+                changed = true;
+            }
+        }
+        if save.is_some_and(|t| t.elapsed() >= Duration::from_millis(350)) {
+            save = None;
+            if state.cfg.save().is_err() && session.is_none() {
+                state.phase = Phase::Failed(Failure::Settings);
+                changed = true;
+            }
+        }
+        if state.cfg.api_port != 0 && server.is_none() && api_check.elapsed() >= Duration::from_secs(3) {
+            server = status::Server::open(state.cfg.api_port, &state);
+            api_check = Instant::now();
+            publish = true;
+        }
+        if changed || publish {
+            if let Some(api) = &server {
+                api.update(&state, stats);
+            }
+            if changed {
+                post(state.clone());
+            }
+            changed = false;
+        }
+        let cmd = match rx.recv_timeout(Duration::from_millis(if session.is_some() { 80 } else { 250 })) {
+            Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+            Ok(Cmd::Refresh) => {
+                if let Some(d) = &mut discovery {
+                    d.refresh();
+                } else {
+                    discovery = Discovery::start();
+                }
+                continue;
+            }
+            Ok(c) => c,
+            Err(RecvTimeoutError::Timeout) => continue,
+        };
+        let select = matches!(cmd, Cmd::Select(_) | Cmd::Route(_, Route::Speakers(_) | Route::Selected | Route::Both));
+        let computer = matches!(cmd, Cmd::Computer);
+        let before = state.cfg.clone();
+        state.change(cmd);
+        if before == state.cfg && !computer && (!select || state.remote()) {
+            continue;
+        }
+        let reconnect = computer || (select && !state.remote()) || before.scene != state.cfg.scene || before.outputs() != state.cfg.outputs();
+        save = Some(Instant::now());
+        changed = true;
+        if reconnect && (select || computer || state.remote() || restart.is_some()) {
+            mode = if select { transport::ConnectMode::Manual } else { transport::ConnectMode::Automatic };
+            if let Some(s) = &session {
+                s.cancel();
+            }
+            stats = Stats::default();
+            retries = 0;
+            restart = state.cfg.resume.then(|| Instant::now() + Duration::from_millis(if session.is_some() { 350 } else { 0 }));
+            state.phase = if restart.is_some() { Phase::Connecting } else { Phase::Computer };
+        } else if let Some(s) = &session {
+            s.change(&state.cfg);
+        }
+    }
+    if save.is_some() {
+        let _ = state.cfg.save();
+    }
+    drop(session);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn selecting_a_speaker_from_the_pc_only_casts_the_chosen_app() {
+        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Computer };
+        state.change(Cmd::Computer);
+        let selected = vec![state.cfg.selected[1].clone()];
+        state.change(Cmd::Route(r"C:\Apps\Music.exe".into(), Route::Speakers(selected.clone())));
+        assert_eq!(state.cfg.outputs(), selected);
+        assert!(state.cfg.resume);
+        assert!(state.cfg.destinations(&state.cfg.route("chat.exe")).is_empty());
+        assert_eq!(state.cfg.destinations(&state.cfg.route("c:/apps/MUSIC.exe")), selected);
+        state.change(Cmd::Computer);
+        assert!(!state.cfg.resume);
+    }
+
+    #[test]
+    fn switching_back_restores_the_previous_group_and_respects_per_speaker_volume() {
+        let mut cfg = model::tests::pair();
+        let ids = cfg.selected.clone();
+        cfg.change(Cmd::Speaker(ids[0].clone(), 0.22));
+        cfg.change(Cmd::Computer);
+        assert!(!cfg.resume);
+        assert_eq!(cfg.selected, ids);
+        cfg.change(Cmd::Select(ids.clone()));
+        assert!(cfg.resume);
+        assert_eq!(cfg.volume(), 0.22);
+        cfg.change(Cmd::LocalDefault(true));
+        cfg.change(Cmd::Route("music.exe".into(), Route::Speakers(vec![ids[1].clone()])));
+        assert!(cfg.destinations(&cfg.route("browser.exe")).is_empty());
+        assert_eq!(cfg.destinations(&cfg.route("Music.exe")), &ids[1..]);
+        cfg.change(Cmd::Route("music.exe".into(), Route::Follow));
+        assert!(cfg.apps.is_empty());
+    }
+}

@@ -50,6 +50,7 @@ pub enum Msg {
     Songs(String, Option<Vec<Song>>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
+    HomePod(os::homepod::Snapshot),
     /// A key has changed the brightness, or could do no more.
     Brightness(u8),
     Net(os::net::Net),

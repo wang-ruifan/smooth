@@ -308,8 +308,11 @@ impl<'a> Painter<'a> {
         }
     }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
+        self.ellipse(x, y, radius, radius, col);
+    }
+    pub fn ellipse(&self, x: f32, y: f32, rx: f32, ry: f32, col: Color) {
         if let Some(b) = self.brush(col) {
-            unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: radius, radiusY: radius }, &b) }
+            unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(x, y), radiusX: rx, radiusY: ry }, &b) }
         }
     }
     fn path(&self, build: impl FnOnce(&ID2D1GeometrySink)) -> Option<ID2D1PathGeometry1> {

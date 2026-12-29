@@ -1,0 +1,603 @@
+//! 从快捷设置切换房间、调节音量和分配应用。
+use super::{bar, quick};
+use crate::state::*;
+use crate::ui::{g, Ctx, Kind, Role, Ui};
+use smooth_core::color::{rgb, Color, Palette};
+use smooth_core::i18n::{language_code, tr};
+use smooth_core::{rect, Rect};
+use smooth_platform::homepod::{app_key, Cmd, Failure, Phase, Room, Route, Scene, Settings};
+
+fn t(zh: &'static str, en: &'static str) -> &'static str {
+    if language_code().starts_with("zh") {
+        zh
+    } else {
+        en
+    }
+}
+
+fn computer() -> &'static str {
+    t("这台电脑", "This PC")
+}
+fn devices() -> &'static str {
+    t("多音箱", "Speakers")
+}
+fn apps() -> &'static str {
+    t("应用分流", "App routing")
+}
+fn follow() -> &'static str {
+    t("跟随投放", "Selected speakers")
+}
+
+fn tint(c: Palette) -> Color {
+    if c.edge.is_some() {
+        c.accent
+    } else if c.dark {
+        rgb(0xbfb5ff)
+    } else {
+        rgb(0x6557d1)
+    }
+}
+
+fn on_tint(c: Palette) -> Color {
+    if c.edge.is_some() {
+        c.on_accent
+    } else if c.dark {
+        rgb(0x211b42)
+    } else {
+        Color::WHITE
+    }
+}
+
+fn issue(f: Failure) -> &'static str {
+    match f {
+        Failure::Busy => t("音箱使用中", "Speaker busy"),
+        Failure::Offline => t("音箱离线", "Speaker offline"),
+        Failure::Changed => t("设备已变更", "Device changed"),
+        Failure::Pairing => t("请检查隔空播放权限", "Check AirPlay access"),
+        Failure::Setup => t("无法开始投放", "Setup failed"),
+        Failure::Timing => t("音箱无法对时", "Timing unavailable"),
+        Failure::Closed => t("音箱已断开", "Disconnected"),
+        Failure::Network => t("连接中断", "Connection lost"),
+        Failure::Capture => t("电脑输出不可用", "PC audio unavailable"),
+        Failure::Routing => t("应用分流不可用", "Routing unavailable"),
+        Failure::Settings => t("无法读写投放设置", "Settings unavailable"),
+    }
+}
+
+pub fn title(page: &PodPage) -> String {
+    match page {
+        PodPage::Main => "AirPlay",
+        PodPage::Speakers => devices(),
+        PodPage::Apps => apps(),
+        PodPage::Pick(_) => t("播放到", "Play to"),
+    }
+    .into()
+}
+
+fn open(page: PodPage) -> Act {
+    Act::Open(What::HomePod(page))
+}
+fn cast(cmd: Cmd) -> Act {
+    Act::HomePod(cmd)
+}
+
+fn airplay(ui: &Ui, r: Rect, ink: Color) {
+    let x = r.cx();
+    let y = r.cy() - 1.5;
+    for radius in [4.4, 7.8] {
+        ui.p.arc(x, y, radius, 1.55, -0.375, 0.375, ink);
+    }
+    for i in 0..8 {
+        let w = 1.25 + i as f32 * 1.4;
+        ui.p.fill(rect(x - w / 2., y + 0.5 + i as f32, w, 1.3), 0.65, ink);
+    }
+}
+
+fn pod(ui: &Ui, r: Rect, mini: bool, pair: bool, ink: Color) {
+    let (w, h) = if mini { (27., 24.) } else { (23., 29.) };
+    let radius = if mini { 12. } else { 8. };
+    let draw = |x: f32, k: f32, ink: Color| {
+        let shape = rect(x - w * k / 2., r.cy() - h * k / 2., w * k, h * k);
+        ui.p.fill_gradient(shape, radius * k, &[(0., ink.alpha(0.12)), (0.48, ink.alpha(0.04)), (1., ink.alpha(0.2))], true);
+        ui.p.stroke(shape, radius * k, 1.6, ink);
+        ui.p.fill(rect(x - 5.4 * k, shape.y + 3.5 * k, 10.8 * k, 2.8 * k), 1.4, ink);
+        for row in 0..3 {
+            for dot in 0..4 {
+                ui.p.circle(x + (dot as f32 - 1.5) * 3.0 * k, r.cy() + row as f32 * 2.7 * k, 0.55 * k, ink.alpha(0.66));
+            }
+        }
+    };
+    if pair {
+        draw(r.cx() - 10.5, 0.78, ink);
+        draw(r.cx() + 10.5, 0.78, ink);
+    } else {
+        draw(r.cx(), 1., ink);
+    }
+}
+
+fn check(ui: &Ui, r: Rect, active: bool) {
+    let c = ui.c;
+    if active {
+        ui.p.circle(r.cx(), r.cy(), 8., tint(c));
+        ui.p.icon(g::CHECK, r, 10., on_tint(c));
+    } else {
+        ui.p.stroke(r.center(16., 16.), 8., 1.35, c.faint);
+    }
+}
+
+fn selection(cfg: &Settings, ids: &[String]) -> bool {
+    ids.len() == cfg.selected.len() && ids.iter().all(|id| cfg.selected.contains(id))
+}
+
+fn level(st: &State) -> f32 {
+    let (v, mute) = st.output_level();
+    if mute {
+        0.
+    } else {
+        v
+    }
+}
+
+fn destination(st: &State) -> String {
+    let state = &st.homepod;
+    match state.phase {
+        Phase::Connecting => tr("Connecting…").into(),
+        Phase::Failed(f) => issue(f).into(),
+        Phase::Playing => state.cfg.label(&state.cfg.outputs()),
+        Phase::Computer => computer().into(),
+    }
+}
+
+/// 从状态区或音量条旁打开投放面板，右键切回上次的输出。
+pub(super) fn entry(ui: &mut Ui, r: Rect, status: bool) {
+    let (st, c) = (ui.st, ui.c);
+    let on = st.homepod.remote();
+    let active = if status { tint(c) } else { c.on_accent };
+    if !status && on {
+        ui.p.fill(r, r.h / 2., c.accent);
+    }
+    let ink = if matches!(st.homepod.phase, Phase::Failed(_)) {
+        c.warn
+    } else if on {
+        active
+    } else {
+        c.text
+    };
+    if !status {
+        airplay(ui, r, ink);
+    } else if st.homepod.streaming() {
+        let body = r.center(14., 16.);
+        ui.p.stroke(body, 5.4, 1.4, ink);
+        ui.p.ellipse(body.cx(), body.y + 4., 4.1, 1.3, ink);
+    } else {
+        ui.p.icon(g::SCREEN, r, 16., ink);
+    }
+    let output = destination(st);
+    let label = format!("AirPlay · {output}");
+    let action = if status { Act::Toggle(What::HomePod(PodPage::Main)) } else { open(PodPage::Main) };
+    let spot = ui.spot(r, "AirPlay", r.h / 2., action);
+    spot.detail = output;
+    spot.tip = Some(label);
+    if !st.homepod.cfg.selected.is_empty() {
+        spot.alt = cast(st.homepod.swap());
+    }
+}
+
+pub(super) fn sound_row(ui: &mut Ui, r: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let on = st.homepod.remote();
+    if on {
+        ui.chosen(r, 12., 0.22);
+    } else {
+        ui.plate(r, 12., c.card);
+    }
+    let mut row = r.inset(11., 0.);
+    airplay(ui, row.cut_left(24.), if on { tint(c) } else { c.text });
+    row.cut_left(8.);
+    ui.p.icon(g::RIGHT, row.cut_right(18.), 11., c.dim);
+    row.cut_right(6.);
+    let name = if matches!(st.homepod.phase, Phase::Computer) { "AirPlay".into() } else { format!("AirPlay · {}", destination(st)) };
+    ui.text(&name, row, 13., if on { 600 } else { 400 }, c.text);
+    ui.spot(r, &name, 12., open(PodPage::Main));
+}
+
+fn tile(ui: &mut Ui, r: Rect, room: Option<&Room>) {
+    let (st, c) = (ui.st, ui.c);
+    let state = &st.homepod;
+    let selected = room.map_or(!state.remote(), |room| state.remote() && selection(&state.cfg, &room.members));
+    let label = room.map_or(computer(), |room| room.name.as_str());
+    let action = room.map_or(Cmd::Computer, |r| Cmd::Select(r.members.clone()));
+    let ink = if selected { tint(c) } else { c.text };
+    if selected && c.edge.is_none() {
+        ui.p.fill(r, 17., if c.dark { rgb(0x494171) } else { rgb(0xd4d0ff) });
+    } else {
+        ui.plate(r, 17., c.well);
+        if selected {
+            ui.chosen(r, 17., 0.2);
+        }
+    }
+    let icon = rect(r.x, r.y + 12., r.w, 33.);
+    if let Some(room) = room {
+        pod(ui, icon, room.mini, room.members.len() > 1, ink);
+    } else {
+        ui.p.icon(g::SCREEN, icon, 28., ink);
+    }
+    if selected {
+        check(ui, rect(r.right() - 26., r.y + 8., 17., 17.), true);
+    }
+    let connecting = selected && room.is_some() && state.phase == Phase::Connecting;
+    ui.center(if connecting { tr("Connecting…") } else { label }, rect(r.x + 5., r.bottom() - 32., r.w - 10., 22.), 13.5, if selected { 600 } else { 500 }, c.text);
+    let spot = ui.spot(r, label, 17., cast(action));
+    spot.role = Role::Radio(selected);
+    spot.tip = Some(label.into());
+}
+
+fn slider(ui: &mut Ui, r: Rect, v: f32, label: &str, slide: Slide) {
+    let c = ui.c;
+    let line = rect(r.x, r.cy() - 2.75, r.w, 5.5);
+    let x = r.x + r.w * v.clamp(0., 1.);
+    ui.p.fill(line, 3., c.track);
+    ui.p.fill(rect(line.x, line.y, x - line.x, line.h), 3., tint(c));
+    ui.p.circle(x, r.cy(), 7.25, tint(c));
+    let s = ui.spot(r.center(r.w, 26.), label, 12., Act::Slide(slide));
+    s.value = v;
+    s.role = Role::Slider;
+    s.glow = None;
+}
+
+fn main(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let state = &st.homepod;
+    let cfg = &state.cfg;
+    let mut header = a.cut_top(36.);
+    ui.icon_button(header.cut_left(34.).center(32., 32.), g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
+    ui.icon_button(header.cut_right(34.).center(32., 32.), g::REFRESH, tr("Refresh"), cast(Cmd::Refresh));
+    ui.center("AirPlay", header, 16., 600, c.text);
+    a.cut_top(12.);
+    let mut rooms = cfg.rooms();
+    if state.remote() && !rooms.iter().any(|r| selection(cfg, &r.members)) {
+        rooms.insert(0, Room { members: cfg.selected.clone(), name: cfg.label(&cfg.selected), mini: false });
+    }
+    rooms.sort_by_key(|r| !selection(cfg, &r.members));
+    let row = a.cut_top(84.);
+    let cells = row.columns(rooms.len().clamp(1, 2) + 1, 8.);
+    tile(ui, cells[0], None);
+    if rooms.is_empty() {
+        let r = cells[1];
+        ui.plate(r, 17., c.well);
+        ui.p.icon(g::REFRESH, rect(r.x, r.y + 11., r.w, 33.), 23., c.dim);
+        let label = t("查找音箱", "Find speakers");
+        ui.center(label, rect(r.x, r.bottom() - 32., r.w, 22.), 13.5, 500, c.text);
+        ui.spot(r, label, 17., cast(Cmd::Refresh));
+    }
+    for (room, r) in rooms.iter().zip(cells.into_iter().skip(1)) {
+        tile(ui, r, Some(room));
+    }
+    if let Phase::Failed(error) = state.phase {
+        a.cut_top(4.);
+        let r = a.cut_top(28.);
+        let retry = t("重试", "Retry");
+        ui.text(issue(error), r.inset(7., 0.), 12.5, 500, c.warn);
+        if !cfg.selected.is_empty() {
+            ui.button(rect(r.right() - 65., r.y, 65., r.h), None, retry, Kind::Quiet, cast(state.swap()));
+        }
+    }
+    a.cut_top(12.);
+    let mut volume = a.cut_top(42.);
+    ui.plate(volume, 21., c.well);
+    volume.cut_left(5.);
+    let mute = volume.cut_left(37.).center(36., 36.);
+    let muted = st.output_level().1;
+    ui.p.icon(bar::volume_glyph(st), mute, 16., c.text);
+    ui.spot(mute, if muted { tr("Unmute") } else { tr("Mute") }, 18., Act::Mute).role = Role::Toggle(muted);
+    volume.cut_right(13.);
+    ui.right(&bar::percent(level(st)), volume.cut_right(45.), 13., 600, c.text);
+    slider(ui, volume.inset(8., 0.), level(st), tr("Volume"), Slide::Volume);
+    a.cut_top(12.);
+    let mut scene = a.cut_top(38.);
+    let moon = scene.cut_right(38.);
+    scene.cut_right(9.);
+    let labels = [t("推荐", "Auto"), t("游戏", "Game"), t("影视", "Movie"), t("音乐", "Music")];
+    let choices = Scene::ALL.into_iter().zip(labels).map(|(s, l)| (l.into(), s == cfg.scene, cast(Cmd::Scene(s)))).collect::<Vec<_>>();
+    ui.segments(scene, &choices);
+    ui.plate(moon, 19., if cfg.night { tint(c) } else { c.well });
+    ui.p.icon(g::MOON, moon, 16., if cfg.night { on_tint(c) } else { c.text });
+    let label = t("夜间模式", "Night mode");
+    let spot = ui.spot(moon, label, 19., cast(Cmd::Night));
+    spot.tip = Some(label.into());
+    spot.role = Role::Toggle(cfg.night);
+    a.cut_top(9.);
+    let buttons = a.cut_top(32.).columns(2, 10.);
+    for (r, page, icon, label) in [(buttons[0], PodPage::Speakers, g::SLIDERS, devices()), (buttons[1], PodPage::Apps, g::APPS, apps())] {
+        let w = ui.p.measure(label, 12.5, 600) + 24.;
+        let mut row = r.center(w, r.h);
+        ui.p.icon(icon, row.cut_left(16.), 14., c.dim);
+        row.cut_left(8.);
+        ui.text(label, row, 12.5, 600, c.dim);
+        ui.spot(r, label, 13., open(page));
+    }
+}
+
+fn applications(st: &State) -> Vec<String> {
+    let mut out: Vec<_> = st.sound.sessions.iter().filter(|s| !s.exe.is_empty()).map(|s| s.exe.clone()).collect();
+    for key in st.homepod.cfg.apps.keys() {
+        if !out.iter().any(|s| app_key(s) == *key || app_key(s).rsplit('\\').next().is_some_and(|f| f == key || f.trim_end_matches(".exe") == key)) {
+            out.push(key.clone());
+        }
+    }
+    out
+}
+
+fn options(cfg: &Settings) -> Vec<(Route, String)> {
+    let mut rows = vec![(Route::Follow, t("跟随默认", "Default").into()), (Route::Computer, computer().into())];
+    if !cfg.selected.is_empty() {
+        if cfg.local_default || cfg.apps.values().any(|r| *r == Route::Selected) {
+            rows.push((Route::Selected, follow().into()));
+        }
+        rows.push((Route::Both, t("电脑和投放音箱", "PC and speakers").into()));
+    }
+    for room in cfg.rooms() {
+        let grouped = room.members.len() > 1;
+        let name = if grouped && room.members.iter().any(|id| cfg.speaker(id).is_some_and(|s| s.name == room.name)) { format!("{} · {}", room.name, t("立体声", "Stereo")) } else { room.name };
+        rows.push((Route::Speakers(room.members.clone()), name));
+        if grouped {
+            for id in room.members {
+                if let Some(s) = cfg.speaker(&id) {
+                    rows.push((Route::Speakers(vec![id]), s.name.clone()));
+                }
+            }
+        }
+    }
+    rows
+}
+
+fn route_name(cfg: &Settings, route: Route) -> String {
+    match route {
+        Route::Computer => computer().to_string(),
+        Route::Both => t("两边播放", "Both").into(),
+        Route::Follow => t("跟随默认", "Default").into(),
+        Route::Selected => follow().into(),
+        Route::Speakers(ids) => cfg.label(&ids),
+    }
+}
+
+fn rows_height(st: &State, page: &PodPage) -> f32 {
+    match page {
+        PodPage::Apps => applications(st).len().max(1) as f32 * 52.,
+        PodPage::Speakers => st.homepod.cfg.speakers.len().max(1) as f32 * 68.,
+        PodPage::Pick(_) => options(&st.homepod.cfg).len() as f32 * 48.,
+        PodPage::Main => 0.,
+    }
+}
+
+pub fn size(st: &State, ctx: Ctx, page: &PodPage) -> (f32, f32) {
+    let h = match page {
+        PodPage::Main => 309. + if matches!(st.homepod.phase, Phase::Failed(_)) { 32. } else { 0. },
+        _ => (82. + rows_height(st, page) + if *page == PodPage::Apps { 53. } else { 0. }).clamp(214., 490.),
+    };
+    (quick::W.min(ctx.w - 16.), h.min(ctx.h - 16.))
+}
+
+pub fn draw(ui: &mut Ui, page: &PodPage) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area().inset(16., 16.);
+    if *page == PodPage::Main {
+        return main(ui, a);
+    }
+    let mut header = a.cut_top(38.);
+    let back = match page {
+        PodPage::Pick(_) => PodPage::Apps,
+        _ => PodPage::Main,
+    };
+    ui.icon_button(header.cut_left(36.).center(34., 34.), g::BACK, tr("Back"), open(back));
+    let refresh = header.cut_right(36.);
+    if *page == PodPage::Speakers {
+        ui.icon_button(refresh.center(34., 34.), g::REFRESH, tr("Refresh"), cast(Cmd::Refresh));
+    }
+    let name = if let PodPage::Pick(key) = page { st.app_name(key) } else { title(page) };
+    ui.center(&name, header, 16., 600, c.text);
+    a.cut_top(10.);
+    if *page == PodPage::Apps {
+        let mut line = a.cut_top(40.);
+        ui.text(t("其他应用", "Other apps"), line.cut_left(106.).inset(6., 0.), 13., 600, c.text);
+        let local = st.homepod.cfg.local_default;
+        ui.segments(line, &[(follow().into(), !local, cast(Cmd::LocalDefault(false))), (computer().into(), local, cast(Cmd::LocalDefault(true)))]);
+        a.cut_top(13.);
+    }
+    ui.out.body = Some((a, rows_height(st, page)));
+}
+
+pub fn body(ui: &mut Ui, page: &PodPage) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let state = &st.homepod;
+    let cfg = &state.cfg;
+    match page {
+        PodPage::Speakers => {
+            if cfg.speakers.is_empty() {
+                ui.center(t("未找到 HomePod", "No HomePods found"), a, 13., 400, c.dim);
+            }
+            for s in &cfg.speakers {
+                let active = state.remote() && cfg.selected.contains(&s.id);
+                let mut selected = if state.remote() { cfg.selected.clone() } else { vec![] };
+                if active {
+                    selected.retain(|id| *id != s.id);
+                } else {
+                    selected.push(s.id.clone());
+                }
+                let cmd = if selected.is_empty() { Cmd::Computer } else { Cmd::Select(selected) };
+                let r = a.cut_top(68.).inset(0., 3.);
+                ui.plate(r, 15., c.well);
+                let mut row = r.inset(12., 5.);
+                let mark = row.cut_left(24.);
+                check(ui, mark, active);
+                row.cut_left(10.);
+                let mut label = row.cut_top(24.);
+                ui.right(&bar::percent(s.volume), label.cut_right(52.), 12.5, 600, c.dim);
+                ui.text(&s.name, label, 13.5, 600, if active { tint(c) } else { c.text });
+                ui.spot(r, &s.name, 15., cast(cmd)).role = Role::Toggle(active);
+                slider(ui, row.inset(7., 0.), s.volume, &format!("{} {}", s.name, tr("Volume")), Slide::Speaker(s.id.clone()));
+            }
+        }
+        PodPage::Apps => {
+            let programs = applications(st);
+            if programs.is_empty() {
+                ui.center(tr("Nothing is playing"), a, 13., 400, c.dim);
+            }
+            for exe in programs {
+                let r = a.cut_top(52.).inset(0., 2.);
+                let mut row = r.inset(10., 0.);
+                let label = st.app_name(&exe);
+                let route = cfg.route(&exe);
+                let name = route_name(cfg, route.clone());
+                ui.plate(r, 13., c.well);
+                ui.picture(&IconRef::App(exe.clone()), row.cut_left(32.).center(27., 27.));
+                row.cut_left(8.);
+                ui.p.icon(g::RIGHT, row.cut_right(14.), 11., c.dim);
+                row.cut_right(5.);
+                let w = (ui.p.measure(&name, 12.5, 500) + 3.).min(120.);
+                ui.right(&name, row.cut_right(w), 12.5, 500, if route == Route::Follow { c.dim } else { tint(c) });
+                row.cut_right(8.);
+                ui.text(&label, row, 13.5, 600, c.text);
+                ui.spot(r, &label, 13., open(PodPage::Pick(exe))).detail = name;
+            }
+        }
+        PodPage::Pick(key) => {
+            let current = cfg.route(key);
+            for (route, name) in options(cfg) {
+                let selected = current == route;
+                let r = a.cut_top(48.).inset(0., 2.);
+                let mut row = r.inset(12., 0.);
+                if selected {
+                    ui.p.fill(r, 13., tint(c).alpha(0.18));
+                }
+                check(ui, row.cut_right(24.), selected);
+                ui.text(&name, row, 13.5, if selected { 600 } else { 400 }, c.text);
+                ui.spot(r, &name, 13., cast(Cmd::Route(key.clone(), route))).role = Role::Radio(selected);
+            }
+        }
+        PodPage::Main => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::{screen, state, Easel};
+    use smooth_core::config::Island;
+    use smooth_platform::homepod::Speaker;
+
+    fn example() -> State {
+        let mut st = state();
+        st.cfg.quick.homepod = true;
+        let cfg = &mut st.homepod.cfg;
+        for i in 1..=3 {
+            cfg.speakers.push(Speaker {
+                id: i.to_string(),
+                name: format!("Device {i}"),
+                address: [192, 0, 2, i].into(),
+                port: 7000,
+                pair: if i < 3 { "pair".into() } else { String::new() },
+                room: "Living room".into(),
+                mini: false,
+                volume: 0.28,
+                delay_ms: 0,
+                channel: 0,
+            });
+        }
+        cfg.selected = vec!["1".into(), "2".into()];
+        st.homepod.phase = Phase::Playing;
+        st.sound.muted = true;
+        st
+    }
+
+    #[test]
+    fn airplay_lives_in_status_and_quick_settings_away_from_music() {
+        let easel = Easel::new();
+        let ctx = screen(1080.);
+        let mut st = example();
+        st.track = Some(crate::state::tests::track("player.exe", true));
+        assert_eq!(st.pill(ctx.monitor), Pill::Media);
+        let dimensions = size(&st, ctx, &PodPage::Main);
+        let out = easel.draw(&st, ctx, dimensions, |ui| draw(ui, &PodPage::Main));
+        assert_eq!(st.output_level(), (0.28, false));
+        assert_eq!(out.spots.iter().filter(|s| matches!(s.act, Act::HomePod(Cmd::Select(_)))).count(), 2);
+        assert_eq!(out.spots.iter().filter(|s| matches!(s.act, Act::HomePod(Cmd::Scene(_)))).count(), 4);
+        for s in &out.spots {
+            assert!(!s.label.is_empty());
+            assert!(s.r.y >= 0. && s.r.bottom() <= dimensions.1 && s.r.x >= 0. && s.r.right() <= dimensions.0, "{}", s.label);
+        }
+        for wanted in [PodPage::Speakers, PodPage::Apps] {
+            assert!(out.spots.iter().any(|s| matches!(&s.act,Act::Open(What::HomePod(p)) if p==&wanted)));
+        }
+        let status = bar::size(&st, &easel.gfx.shared, ctx, Island::Status);
+        let tray = easel.draw(&st, ctx, status, |ui| bar::draw(ui, Island::Status));
+        let spot = tray.spots.iter().find(|s| matches!(s.act, Act::Toggle(What::HomePod(PodPage::Main)))).unwrap();
+        assert!(matches!(spot.alt, Act::HomePod(Cmd::Computer)));
+        let quick = easel.draw(&st, ctx, quick::size(&st, ctx, Quick::Main), |ui| quick::draw(ui, Quick::Main));
+        let cast = quick.spots.iter().find(|s| matches!(s.act, Act::Open(What::HomePod(PodPage::Main)))).unwrap();
+        let slider = quick.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Volume))).unwrap();
+        let mixer = quick.spots.iter().find(|s| matches!(s.act, Act::Mixer)).unwrap();
+        assert!(slider.r.right() <= cast.r.x && cast.r.right() <= mixer.r.x);
+        assert_eq!(crate::overlay::panel_owner(&What::HomePod(PodPage::Main)), Some(Island::Status));
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Quick(Quick::Main)))));
+        assert!(!out.spots.iter().any(|s| matches!(s.act, Act::Open(What::Player) | Act::Media(_))));
+        let pill = bar::size(&st, &easel.gfx.shared, ctx, Island::Pill);
+        let ordinary = easel.draw(&st, ctx, pill, |ui| bar::draw(ui, Island::Pill));
+        assert!(!ordinary.spots.iter().any(|s| matches!(s.act, Act::HomePod(_) | Act::Toggle(What::HomePod(_)) | Act::Open(What::HomePod(_)))));
+    }
+
+    #[test]
+    fn status_icon_tracks_the_playing_output_even_with_saved_speakers() {
+        let easel = Easel::new();
+        let shape = |phase| {
+            let mut st = example();
+            st.homepod.phase = phase;
+            let pixels = easel
+                .gfx
+                .offscreen(60, 68, 2., |p| {
+                    let mut ui = Ui::new(p, &st, screen(1080.));
+                    entry(&mut ui, rect(0., 0., 30., 34.), true);
+                })
+                .unwrap();
+            pixels.chunks_exact(4).map(|px| px[3] > 127).collect::<Vec<_>>()
+        };
+        let pc = shape(Phase::Computer);
+        let pod = shape(Phase::Playing);
+        assert!(pc.iter().any(|v| *v) && pod.iter().any(|v| *v));
+        assert!(pc != pod);
+        assert!(pc == shape(Phase::Connecting));
+        assert!(pc == shape(Phase::Failed(Failure::Offline)));
+    }
+
+    #[test]
+    fn disabling_airplay_restores_the_original_volume_row() {
+        let easel = Easel::new();
+        let ctx = screen(1080.);
+        let mut st = example();
+        st.homepod.phase = Phase::Computer;
+        let width = |st: &State| {
+            let panel = easel.draw(st, ctx, quick::size(st, ctx, Quick::Main), |ui| quick::draw(ui, Quick::Main));
+            let cast = panel.spots.iter().find(|s| matches!(s.act, Act::Open(What::HomePod(PodPage::Main))));
+            assert_eq!(cast.is_some(), st.cfg.quick.homepod);
+            if let Some(button) = cast {
+                assert!(matches!(button.alt, Act::HomePod(Cmd::Select(_))));
+            }
+            panel.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Volume))).unwrap().r.w
+        };
+        let active = width(&st);
+        st.cfg.quick.homepod = false;
+        assert_eq!(width(&st), active + 44.);
+        let tray = easel.draw(&st, ctx, bar::size(&st, &easel.gfx.shared, ctx, Island::Status), |ui| bar::draw(ui, Island::Status));
+        assert!(!tray.spots.iter().any(|s| matches!(s.act, Act::Toggle(What::HomePod(_)))));
+    }
+
+    #[test]
+    fn route_picker_has_group_and_individual_members() {
+        let st = example();
+        let destinations = options(&st.homepod.cfg);
+        assert_eq!(destinations.len(), 7);
+        assert!(destinations.iter().any(|(r, _)| *r == Route::Speakers(vec!["1".into(), "2".into()])));
+        assert!(destinations.iter().any(|(r, _)| *r == Route::Speakers(vec!["2".into()])));
+    }
+}

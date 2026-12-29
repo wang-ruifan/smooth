@@ -33,6 +33,7 @@ pub enum What {
     Home,
     /// The music card of Home on its own.
     Player,
+    HomePod(PodPage),
     /// The whole month, which the clock can open.
     Calendar,
     Start,
@@ -58,6 +59,14 @@ pub enum What {
     Note,
     Settings(Page),
     Welcome(u8),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PodPage {
+    Main,
+    Speakers,
+    Apps,
+    Pick(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +189,7 @@ pub enum Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
     Volume,
+    Speaker(String),
     Brightness(isize),
     App(String),
     Seek,
@@ -228,6 +238,7 @@ impl Act {
 #[derive(Clone)]
 pub enum Act {
     None,
+    HomePod(os::homepod::Cmd),
     Open(What),
     Toggle(What),
     Close,
@@ -636,6 +647,7 @@ pub struct State {
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
+    pub homepod: os::homepod::Snapshot,
     pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
@@ -852,6 +864,7 @@ impl State {
             cover: None,
             levels: Default::default(),
             sound: Default::default(),
+            homepod: Default::default(),
             mixer: false,
             net: Default::default(),
             battery: None,
@@ -1226,6 +1239,15 @@ impl State {
         let there = self.tells(monitor) && self.toast.as_ref().is_some_and(|t| t.until > Instant::now());
         Some(self.cfg.alerts.card).filter(|c| there && *c != Corner::Off)
     }
+    /// 返回当前投放目标的音量和静音状态。
+    pub fn output_level(&self) -> (f32, bool) {
+        if self.homepod.remote() {
+            (self.homepod.cfg.volume(), self.homepod.cfg.muted)
+        } else {
+            (self.sound.volume, self.sound.muted)
+        }
+    }
+
     /// What the pill of that screen shows.
     pub fn pill(&self, monitor: isize) -> Pill {
         let now = Instant::now();

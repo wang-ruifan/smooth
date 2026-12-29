@@ -10,7 +10,7 @@ use smooth_platform::power::Mode;
 use smooth_platform::vpn;
 use std::rc::Rc;
 
-const W: f32 = 384.0;
+pub(super) const W: f32 = 384.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
 /// Where Windows has its Bluetooth devices, and pairs new ones.
@@ -212,6 +212,11 @@ fn foot_height(st: &State) -> f32 {
     }
 }
 
+fn sound_height(st: &State) -> f32 {
+    let rows = st.sound.devices.len() + usize::from(st.cfg.quick.homepod);
+    28.0 + rows as f32 * 44.0 + 44.0 + session_height(st)
+}
+
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
     let h = match q {
         Quick::Main => {
@@ -221,7 +226,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Vpn => (PAD * 2.0 + 48.0 + (st.net.vpns.len() as f32 * 48.0).max(150.0) + 46.0).min(440.0),
         Quick::Tray => (PAD * 2.0 + 48.0 + every_tray(st).len().max(1) as f32 * 46.0).min(500.0),
-        Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
+        Quick::Sound => (PAD * 2.0 + 48.0 + sound_height(st)).min(620.0),
         Quick::Power => {
             let above = if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 };
             PAD * 2.0 + 48.0 + above + 28.0 + (st.plans.len() as f32 * 42.0).min(260.0) + 44.0
@@ -262,7 +267,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
             let mut a = a;
             head(ui, &mut a, tr("Sound"), None);
             let st = ui.st;
-            ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
+            ui.out.body = Some((a, sound_height(st)));
         }
         Quick::Power => power(ui, a),
     }
@@ -369,8 +374,13 @@ fn wide_tile(ui: &mut Ui, r: Rect, t: Tile) {
         }
         Tile::Sound => {
             let out = st.sound.devices.iter().find(|d| d.id == st.sound.device);
-            let glyph = if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER };
-            wide(ui, r, t, glyph, tr("Sound"), out.map_or(tr("No output"), |d| &d.name), !st.sound.muted && out.is_some(), Act::Mute, Some(open(Quick::Sound)));
+            if st.homepod.remote() {
+                let name = st.homepod.cfg.label(&st.homepod.cfg.outputs());
+                wide(ui, r, t, g::SPEAKER, tr("Sound"), &name, !st.homepod.cfg.muted, Act::Mute, Some(open(Quick::Sound)));
+            } else {
+                let glyph = if out.is_some_and(|d| d.headphones) { g::HEADPHONES } else { g::SPEAKER };
+                wide(ui, r, t, glyph, tr("Sound"), out.map_or(tr("No output"), |d| &d.name), !st.sound.muted && out.is_some(), Act::Mute, Some(open(Quick::Sound)));
+            }
         }
         Tile::Power => {
             let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
@@ -465,9 +475,14 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let mut volume = a.cut_top(38.0);
     let button = volume.cut_right(38.0);
     volume.cut_right(6.0);
-    let loud = if st.sound.muted { 0.0 } else { st.sound.volume };
+    if st.cfg.quick.homepod {
+        super::homepod::entry(ui, volume.cut_right(38.0), false);
+        volume.cut_right(6.0);
+    }
+    let (volume_now, muted) = st.output_level();
+    let loud = if muted { 0.0 } else { volume_now };
     ui.slider(volume, loud, Some(volume_glyph(st)), tr("Volume"), Slide::Volume).alt = Act::Open(What::Quick(Quick::Sound));
-    level(ui, volume, loud, &if st.sound.muted { tr("Muted").to_string() } else { percent(loud) });
+    level(ui, volume, loud, &if muted { tr("Muted").to_string() } else { percent(loud) });
     a.cut_top(10.0);
 
     let label = tr("Volume mixer");
@@ -769,9 +784,12 @@ pub fn body(ui: &mut Ui, q: Quick) {
         Quick::Sound => {
             // Windows also has spatial sound, and an output of its own for each app.
             part(ui, a.cut_top(28.0), tr("Play through"), "ms-settings:sound");
+            if st.cfg.quick.homepod {
+                super::homepod::sound_row(ui, a.cut_top(44.0).inset(0.0, 2.0));
+            }
             for d in &st.sound.devices {
                 let r = a.cut_top(44.0).inset(0.0, 2.0);
-                choice(ui, r, &d.name, d.id == st.sound.device, Act::Output(d.id.clone()));
+                choice(ui, r, &d.name, !st.homepod.remote() && d.id == st.sound.device, Act::Output(d.id.clone()));
             }
             a.cut_top(12.0);
             part(ui, a.cut_top(28.0), tr("Apps"), "ms-settings:apps-volume");

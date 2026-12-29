@@ -861,6 +861,8 @@ pub struct QuickCfg {
     pub all_screens: bool,
     /// Play the sound of Windows when the volume slider is let go.
     pub chime: bool,
+    /// 在声音旁显示 AirPlay 投放入口。
+    pub homepod: bool,
 }
 
 impl QuickCfg {
@@ -1114,7 +1116,7 @@ impl Default for Bar {
 impl Default for QuickCfg {
     fn default() -> Self {
         use Tile::*;
-        Self { tiles: vec![Network, Bluetooth, Sound, Power, Quiet, Focus, Theme, Screenshot, ColourPicker, NightLight, Cast, Accessibility], percent: false, all_screens: false, chime: false }
+        Self { tiles: vec![Network, Bluetooth, Sound, Power, Quiet, Focus, Theme, Screenshot, ColourPicker, NightLight, Cast, Accessibility], percent: false, all_screens: false, chime: false, homepod: false }
     }
 }
 impl Default for Status {

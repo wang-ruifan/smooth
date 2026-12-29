@@ -14,6 +14,7 @@ pub mod downloads;
 pub mod files;
 mod gpu;
 mod headset;
+pub mod homepod;
 pub mod hotspot;
 pub mod image;
 pub mod indicator;

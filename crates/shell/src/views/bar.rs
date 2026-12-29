@@ -340,10 +340,11 @@ pub fn net_glyph(st: &State) -> char {
     }
 }
 pub fn volume_glyph(st: &State) -> char {
-    if st.sound.muted {
+    let (volume, muted) = st.output_level();
+    if muted {
         g::MUTE
     } else {
-        loud(st.sound.volume)
+        loud(volume)
     }
 }
 pub fn loud(v: f32) -> char {
@@ -421,8 +422,8 @@ pub fn status(st: &State) -> Vec<String> {
         Symbol::Network if st.net.flight => Some([tr("Airplane mode"), &st.net.name].join(" ").trim_end().to_string()),
         Symbol::Network if st.net.name.is_empty() => Some(tr("Not connected").to_string()),
         Symbol::Network => Some(st.net.name.clone()),
-        Symbol::Sound if st.sound.muted => Some(tr("Muted").to_string()),
-        Symbol::Sound => Some(format!("{} {}", tr("Volume"), percent(st.sound.volume))),
+        Symbol::Sound if st.output_level().1 => Some(tr("Muted").to_string()),
+        Symbol::Sound => Some(format!("{} {}", tr("Volume"), percent(st.output_level().0))),
         Symbol::Battery => st.battery.as_ref().map(|b| format!("{}, {}", smooth_core::i18n::percent(b.percent), super::quick::battery(b))),
         _ => None,
     };
@@ -670,7 +671,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                             // Wi-Fi can stay on in airplane mode, and then nothing else would tell.
                             (Symbol::Network, _) if st.net.flight => f.icon(g::AIRPLANE, 15.0, c.text),
                             (Symbol::Network, _) => f.icon(net_glyph(st), 15.0, if st.net.online { c.text } else { c.dim }),
-                            (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.sound.muted { c.dim } else { c.text }),
+                            (Symbol::Sound, _) => f.icon(volume_glyph(st), 15.0, if st.output_level().1 { c.dim } else { c.text }),
                             (Symbol::Battery, Some(b)) => {
                                 f.icon(battery_glyph(b), 17.0, battery_color(b, &c, c.text));
                                 let low = b.percent <= Status::LOW && !b.plugged;
@@ -688,6 +689,10 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                         }
                     }
                 });
+            }
+            if st.cfg.quick.homepod {
+                f.add(30.0, |ui, r| super::homepod::entry(ui, r.center(30.0, 34.0), true));
+                f.gap(3.0);
             }
             let date = st.bar_date(st.cfg.status.date);
             // With everything hidden there would be no island left to click on.
@@ -1333,11 +1338,8 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                 }
                 None => {
                     f.icon(volume_glyph(st), 16.0, c.text);
-                    if st.sound.muted {
-                        0.0
-                    } else {
-                        st.sound.volume
-                    }
+                    let (level, muted) = st.output_level();
+                    if muted { 0.0 } else { level }
                 }
             };
             f.gap(12.0);

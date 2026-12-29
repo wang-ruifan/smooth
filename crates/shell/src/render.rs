@@ -136,6 +136,51 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" | "bar-maximised" => return Some(vec![]),
+        "homepod" | "homepod-pair" | "homepod-apps" | "homepod-speakers" | "homepod-pick" | "homepod-bar" | "homepod-bar-pc" | "homepod-quick" | "homepod-sound" | "homepod-quick-pc" | "homepod-offline" | "homepod-idle" => {
+            use os::homepod::{Failure, Phase, Route};
+            st.cfg.quick.homepod = true;
+            let speaker = |n: u8, label: &str, paired: bool| os::homepod::Speaker {
+                id: n.to_string(),
+                name: label.into(),
+                address: [192, 0, 2, n].into(),
+                port: 7000,
+                pair: if paired { "pair".into() } else { String::new() },
+                room: if paired { "客厅".into() } else { String::new() },
+                mini: !paired,
+                volume: 0.36 - n as f32 * 0.04,
+                delay_ms: 0,
+                channel: 0,
+            };
+            let cfg = &mut st.homepod.cfg;
+            cfg.speakers = vec![speaker(1, "客厅左侧", true), speaker(2, "客厅右侧", true)];
+            if name != "homepod-pair" {
+                cfg.speakers.push(speaker(3, "书房", false));
+            }
+            cfg.selected = vec!["1".into(), "2".into()];
+            cfg.apps.insert(r"c:\windows\notepad.exe".into(), Route::Computer);
+            st.homepod.phase = if name == "homepod-offline" { Phase::Failed(Failure::Busy) } else { Phase::Playing };
+            match name {
+                "homepod-speakers" => What::HomePod(PodPage::Speakers),
+                "homepod-apps" => What::HomePod(PodPage::Apps),
+                "homepod-pick" => What::HomePod(PodPage::Pick(r"C:\Windows\notepad.exe".into())),
+                "homepod-bar" => What::Island(Island::Status),
+                "homepod-bar-pc" => {
+                    st.homepod.phase = Phase::Computer;
+                    What::Island(Island::Status)
+                }
+                "homepod-quick" => What::Quick(Quick::Main),
+                "homepod-sound" => What::Quick(Quick::Sound),
+                "homepod-quick-pc" => {
+                    st.homepod.phase = Phase::Computer;
+                    What::Quick(Quick::Main)
+                }
+                "homepod-idle" => {
+                    st.homepod.phase = Phase::Computer;
+                    What::HomePod(PodPage::Main)
+                }
+                _ => What::HomePod(PodPage::Main),
+            }
+        }
         "argus-cpu" | "argus-peak" | "argus-memory" | "argus-gpu" => {
             use crate::argus::{History, Point, Request, Row, Snapshot, STEP, WINDOW};
             let island = match name {

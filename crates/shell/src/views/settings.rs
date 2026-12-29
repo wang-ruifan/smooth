@@ -419,7 +419,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.remind_minutes",
             "home.ring",
         ],
-        Page::Quick => &["quick.tiles", "quick.percent", "quick.all_screens", "quick.chime"],
+        Page::Quick => &["quick.tiles", "quick.percent", "quick.all_screens", "quick.chime", "quick.homepod"],
         Page::Search => &[
             "search.engine",
             "search.files",
@@ -962,6 +962,7 @@ fn quick(l: &mut List) {
         }
     }
     l.section(tr("Sliders"));
+    l.toggle("HomePod · AirPlay", "", st.cfg.quick.homepod, |c| c.quick.homepod ^= true);
     l.toggle(tr("Show percentages"), "", st.cfg.quick.percent, |c| c.quick.percent ^= true);
     l.toggle(tr("One brightness slider for all screens"), "", st.cfg.quick.all_screens, |c| c.quick.all_screens ^= true);
     l.toggle(tr("Sound after changing the volume"), "", st.cfg.quick.chime, |c| c.quick.chime ^= true);

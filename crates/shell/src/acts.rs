@@ -94,6 +94,14 @@ impl App {
             self.at_desks(|| desks::go(to - now));
         }
     }
+    pub fn cast(&mut self, cmd: smooth_platform::homepod::Cmd) {
+        if let Some(service) = &self.to.homepod {
+            self.st.homepod.preview(&cmd);
+            service.send(cmd);
+            self.dirty |= topic::SOUND | topic::PILL;
+        }
+    }
+
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         let chosen = at.slot == Slot::Menu;
@@ -103,6 +111,13 @@ impl App {
         let done = chosen && brings_nothing(&a);
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::HomePod(cmd) => {
+                let picking = matches!(cmd, smooth_platform::homepod::Cmd::Route(..));
+                self.cast(cmd);
+                if picking {
+                    self.open(What::HomePod(PodPage::Apps), Some(at.monitor), None);
+                }
+            }
             Act::Open(What::Menu(m)) => {
                 let mut x = at.x;
                 // A menu of the bar has nothing to do with the panel that is open next to it.
@@ -569,6 +584,9 @@ impl App {
                 let _ = self.to.net.send(net::Cmd::Forget(ssid));
             }
             Act::Output(id) => {
+                if self.st.homepod.remote() {
+                    self.cast(smooth_platform::homepod::Cmd::Computer);
+                }
                 self.st.sound.device.clone_from(&id);
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
                 self.dirty |= topic::SOUND;
@@ -577,6 +595,7 @@ impl App {
                 self.st.mixer ^= true;
                 self.dirty |= topic::SOUND;
             }
+            Act::Mute if self.st.homepod.remote() => self.cast(smooth_platform::homepod::Cmd::Mute),
             Act::Mute => {
                 self.st.sound.muted ^= true;
                 let _ = self.to.audio.send(audio::Cmd::ToggleMute);
