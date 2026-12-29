@@ -43,15 +43,17 @@ function Show-Step([int]$Percent, [string]$Message) {
 }
 
 # 收集 Git 和 Cargo 日志，只把协议消息发回应用。
-function Invoke-Tool([string]$Program) {
+function Invoke-Tool {
+    $program = $args[0]
+    $arguments = @($args | Select-Object -Skip 1)
     $previous = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $output = @(& $Program @args 2>&1 | ForEach-Object { "$_" })
+        $output = @(& $program @arguments 2>&1 | ForEach-Object { "$_" })
         $code = $LASTEXITCODE
     } finally { $ErrorActionPreference = $previous }
-    Add-Content -LiteralPath $log -Encoding UTF8 -Value (@("> $Program $args") + $output)
-    if ($code -ne 0) { throw "$Program 执行失败，请查看 out\sync\update.log" }
+    Add-Content -LiteralPath $log -Encoding UTF8 -Value (@("> $args") + $output)
+    if ($code -ne 0) { throw "$program 执行失败（$code），请查看 out\sync\update.log" }
     return $output
 }
 
@@ -106,15 +108,34 @@ function Test-Features {
     }
 }
 
+# 等待其他工作树释放构建资源。
+function Invoke-WithCargoLock([scriptblock]$Task) {
+    $mutex = [Threading.Mutex]::new($false, 'Local\Smooth-Cargo')
+    $held = $false
+    try {
+        try { $held = $mutex.WaitOne() }
+        catch [Threading.AbandonedMutexException] { $held = $true }
+        while (Get-Process -Name cargo,rustc,cargo-clippy -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$root\*" }) {
+            Start-Sleep -Seconds 2
+        }
+        & $Task
+    } finally {
+        if ($held) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
+
 function Build-Candidate([string]$Version) {
     Enable-Toolchain
     Test-Features
     Push-Location -LiteralPath $work
     try {
         Show-Step 35 '验证定制功能并运行工作区测试'
-        Invoke-Tool cargo test --workspace --locked | Out-Null
+        $jobs = if ($env:CARGO_BUILD_JOBS -eq '1') { 1 } else { 2 }
+        $threads = if ($env:RUST_TEST_THREADS -eq '1') { 1 } else { 2 }
+        Invoke-Tool cargo test -j $jobs --workspace --locked '--' "--test-threads=$threads" | Out-Null
         Show-Step 65 '编译定制版'
-        Invoke-Tool cargo build --release --locked -p smooth-shell | Out-Null
+        Invoke-Tool cargo build -j $jobs --release --locked --package smooth-shell | Out-Null
         $built = Join-Path $env:CARGO_TARGET_DIR 'release\smooth.exe'
         if ((Invoke-Tool $built --version) -cne "Smooth $Version" -or (Invoke-Tool $built --custom-root) -ne $root) {
             throw '构建的版本号或定制仓库路径不匹配。'
@@ -235,7 +256,7 @@ try {
     try { $lock = [IO.File]::Open("$sync\update.lock", 'OpenOrCreate', 'ReadWrite', 'None') }
     catch { throw '无法锁定更新目录，请确认没有其他更新任务。' }
     Set-Content -LiteralPath $log -Value (Get-Date -Format s) -Encoding UTF8
-    Invoke-Sync
+    Invoke-WithCargoLock { Invoke-Sync }
 } catch {
     $message = $_.Exception.Message
     if ($lock) { Add-Content -LiteralPath $log -Value "$message $($_.ScriptStackTrace)" -Encoding UTF8 }
