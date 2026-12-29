@@ -136,6 +136,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" | "bar-maximised" => return Some(vec![]),
+        "codex" | "codex-week" | "codex-panel" | "codex-week-panel" => {
+            st.accounts.retain(|p| p.id == "codex");
+            if name.starts_with("codex-week") {
+                let now = crate::views::bar::utc(st);
+                let plan = st.accounts.first_mut()?;
+                plan.seen = now;
+                plan.windows.retain(|w| w.length == 7 * 86400);
+                let week = plan.windows.first_mut()?;
+                week.used = 22.0;
+                week.resets_at = now + 6 * 86400 + 16 * 3600;
+                st.codex.tokens = Some(218_730_410);
+                for ((_, n), value) in st.codex.top.iter_mut().zip([120_163_040, 83_923_340, 9_372_411, 789_330, 173_450]) {
+                    *n = value;
+                }
+            }
+            if name.ends_with("-panel") { What::Widget(Island::Ai) } else { What::Island(Island::Ai) }
+        }
         "bar-squares" => {
             st.cfg.bar.start_button = StartButton::Squares;
             return Some(vec![]);
@@ -1103,6 +1120,13 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         plan("codex", "Codex", "Codex", vec![win("", 81.0, 9000, 18000), win("", 61.0, 2 * 86400, 7 * 86400)], 4000),
     ];
     st.found = crate::jobs::Found { t3: Some(2), claude: true, ..Default::default() };
+    st.codex = smooth_core::codex::Snapshot {
+        phase: Some(Phase::Working),
+        count: 2,
+        tokens: Some(1_264_810),
+        top: [("Dashboard layout", 512_640), ("Review pull request", 326_840), ("Offline sync", 189_470), ("Fix notification timing", 128_020), ("Release notes", 67_840)]
+            .map(|(title, n)| (title.into(), n)).into(),
+    };
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
         for (i, a) in ids.iter().enumerate().take(5) {

@@ -1,4 +1,9 @@
 [
+  { "file": "crates/core/src/codex.rs", "contains": "rank_uses_all_chats_for_total_and_only_five_rows" },
+  { "file": "crates/platform/src/codex.rs", "contains": "codex_reads_only_complete_records_and_follows_archives" },
+  { "file": "crates/shell/src/views/bar.rs", "contains": "codex::windows(plan)" },
+  { "file": "crates/shell/src/views/widgets.rs", "contains": "crate::icons::CHATGPT" },
+  { "file": "crates/shell/src/views/codex.rs", "contains": "codex_chinese_token_units" },
   { "file": "crates/core/src/config.rs", "contains": "backing: Backing::Filled," },
   { "file": "crates/shell/src/overlay.rs", "contains": "fn band_palette(" },
   { "file": "crates/shell/src/app.rs", "contains": "maximised_frost_uses_wallpaper_even_with_live_islands" },

@@ -1,0 +1,259 @@
+//! 汇总 Codex 状态、额度和对话排行的显示内容。
+use super::bar::{limit, percent, utc};
+use crate::state::{Act, State};
+use crate::ui::{tenths, Role, Ui};
+use smooth_core::agents::Phase;
+use smooth_core::color::Color;
+use smooth_core::date::{minutes, Date, DAY};
+use smooth_core::i18n::{language_code, span, tr};
+use smooth_core::usage::{Plan, Window};
+use smooth_core::Rect;
+use smooth_platform::util::to_local;
+
+const FIVE: i64 = 5 * 3600;
+const WEEK: i64 = 7 * DAY;
+const ROW: f32 = 38.0;
+const HEADER: f32 = 28.0;
+
+pub fn enabled(st: &State, plan: &Plan) -> bool {
+    st.cfg.ai.codex && plan.id == "codex"
+}
+
+fn standard(w: &Window) -> bool {
+    w.label.is_empty() && matches!(w.length, FIVE | WEEK)
+}
+
+pub fn window_name(w: &Window) -> String {
+    let name = super::widgets::window_name(w);
+    if standard(w) {
+        format!("{name} · {}", if w.length == FIVE { "5h" } else { "7d" })
+    } else {
+        name
+    }
+}
+
+pub fn windows(plan: &Plan) -> impl Iterator<Item = (&'static str, Option<&Window>)> {
+    [("5h", FIVE), ("7d", WEEK)].into_iter().filter_map(move |(label, length)| {
+        let window = plan.windows.iter().find(|w| standard(w) && w.length == length);
+        (length == WEEK || window.is_some()).then_some((label, window))
+    })
+}
+
+pub fn status(st: &State) -> String {
+    let label = match st.codex.phase {
+        Some(Phase::Working) => tr("At work"),
+        Some(Phase::Approval) => tr("Approval needed"),
+        Some(Phase::Question) => tr("Input needed"),
+        Some(Phase::Failed) => tr("Failed"),
+        Some(Phase::Idle | Phase::Done) => tr("Idle"),
+        None => tr("Unknown"),
+    };
+    if st.codex.count > 1 {
+        format!("{label} ×{}", st.codex.count)
+    } else {
+        label.into()
+    }
+}
+
+pub fn reset(at: i64, now: i64) -> String {
+    if at == 0 {
+        return "—".into();
+    }
+    let left = at - now;
+    if left <= 0 {
+        return tr("just reset").into();
+    }
+    if left >= DAY {
+        let local = to_local(at);
+        let (day, m) = (Date::of(local), minutes(local));
+        return format!("{}/{} {:02}:{:02}", day.m, day.d, m / 60, m % 60);
+    }
+    span(((left + 59) / 60) * 60)
+}
+
+pub fn compact(tokens: Option<u64>) -> String {
+    tokens.map_or_else(|| "--".into(), |n| token_amount(n, language_code(), false))
+}
+
+fn token_amount(n: u64, lang: &str, panel: bool) -> String {
+    let suffixes = match lang {
+        "zh-cn" => ["万", "百万", "千万", "亿"],
+        "zh-tw" => ["萬", "百萬", "千萬", "億"],
+        _ if panel => return exact(n),
+        _ => {
+            for (unit, suffix) in [(1_000_000_000, "B"), (1_000_000, "M"), (1_000, "K")] {
+                if n >= unit {
+                    return format!("{}{suffix}", tenths(n as f64 / unit as f64));
+                }
+            }
+            return n.to_string();
+        }
+    };
+    if n < 10_000 {
+        return n.to_string();
+    }
+    // 按显示精度四舍五入，进位后切换到更大的单位。
+    let units = [10_000, 1_000_000, 10_000_000, 100_000_000];
+    let scale = if panel { 1000 } else { 10 };
+    let mut i = units.partition_point(|&unit| unit <= n) - 1;
+    let step = units[i] / scale;
+    let mut value = n.saturating_add(step / 2) / step;
+    if i + 1 < units.len() && value == units[i + 1] / step {
+        i += 1;
+        value = scale;
+    }
+    let suffix = suffixes[i];
+    if panel {
+        format!("{}.{:03}{suffix}", value / scale, value % scale)
+    } else {
+        format!("{}{suffix}", tenths(value as f64 / scale as f64))
+    }
+}
+
+fn exact(n: u64) -> String {
+    let value = n.to_string();
+    let mut result = String::new();
+    for (i, c) in value.chars().enumerate() {
+        if i != 0 && (value.len() - i) % 3 == 0 {
+            result.push(',');
+        }
+        result.push(c);
+    }
+    result
+}
+
+pub fn detail(st: &State, plan: &Plan) -> String {
+    let now = utc(st);
+    let n = st.codex.tokens.map_or_else(|| "--".into(), exact);
+    let mut parts = vec![format!("Codex · {}", status(st)), format!("{} {n} Token", tr("Today"))];
+    for (label, window) in windows(plan) {
+        parts.push(match window {
+            Some(w) => {
+                let amount = limit(&st.cfg.ai, w.current(now).used);
+                format!("{label} {amount} · {}", reset(w.resets_at, now))
+            }
+            None => format!("{label} —"),
+        });
+    }
+    parts.join("  ·  ")
+}
+
+pub fn color(st: &State) -> Color {
+    let c = st.pal;
+    match st.codex.phase {
+        Some(Phase::Approval | Phase::Question) => c.warn,
+        Some(Phase::Failed) => c.bad,
+        Some(Phase::Working) => c.good,
+        _ => c.faint,
+    }
+}
+
+pub fn missing_week(plan: &Plan) -> bool {
+    !plan.windows.iter().any(|w| standard(w) && w.length == WEEK)
+}
+
+pub fn height(st: &State) -> f32 {
+    HEADER + ROW * st.codex.top.len() as f32
+}
+
+pub fn chats(ui: &mut Ui, area: &mut Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mut head = area.cut_top(HEADER);
+    let amount = |n| token_amount(n, language_code(), true);
+    let sum = format!("{} Token", st.codex.tokens.map_or_else(|| "--".into(), amount));
+    let width = ui.p.measure(&sum, 12.5, 600) + 8.0;
+    let value = head.cut_right(width);
+    ui.right(&sum, value, 12.5, 600, c.text);
+    ui.text(tr("Today's chats"), head, 12.5, 600, c.dim);
+    if let Some(n) = st.codex.tokens {
+        let spot = ui.spot(value, tr("Today's chats"), 0.0, Act::None);
+        (spot.role, spot.value, spot.glow) = (Role::Progress, 1.0, None);
+        spot.detail = format!("{} Token", exact(n));
+        spot.tip = Some(spot.detail.clone());
+    }
+    let total = st.codex.tokens.unwrap_or_default().max(1) as f32;
+    for (i, (title, tokens)) in st.codex.top.iter().enumerate() {
+        let full = area.cut_top(ROW);
+        let mut row = full;
+        let n = amount(*tokens);
+        let width = ui.p.measure(&n, 12.5, 600) + 9.0;
+        ui.text(&(i + 1).to_string(), row.cut_left(22.0), 12.5, 400, c.faint);
+        ui.right(&n, row.cut_right(width), 12.5, 600, c.text);
+        ui.text(title, row, 13.0, 400, c.text);
+        let spot = ui.spot(full, title, 0.0, Act::None);
+        (spot.role, spot.value, spot.glow) = (Role::Progress, *tokens as f32 / total, None);
+        spot.detail = format!("{} Token · {}", exact(*tokens), percent(spot.value));
+        spot.tip = Some(format!("{title} · {}", spot.detail));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::tests::{screen, state, Easel};
+    use crate::views::{bar, widgets};
+    use smooth_core::config::{Island, Seat};
+
+    #[test]
+    fn codex_time_and_numbers() {
+        assert_eq!(reset(0, 10), "—");
+        assert_eq!(reset(10, 10), tr("just reset"));
+        assert_eq!(reset(11, 10), span(60));
+        assert_eq!(reset(3601, 1), span(3600));
+        assert_eq!(reset(3602, 1), span(3660));
+        assert_eq!(exact(12345678), "12,345,678");
+        assert_eq!(compact(None), "--");
+    }
+
+    #[test]
+    fn codex_chinese_token_units() {
+        let panel = |n| token_amount(n, "zh-cn", true);
+        assert_eq!(panel(0), "0");
+        assert_eq!(panel(9_999), "9999");
+        assert_eq!(panel(10_000), "1.000万");
+        assert_eq!(panel(24_680), "2.468万");
+        assert_eq!(panel(999_995), "1.000百万");
+        assert_eq!(panel(1_264_810), "1.265百万");
+        assert_eq!(panel(10_000_000), "1.000千万");
+        assert_eq!(panel(83_900_000), "8.390千万");
+        assert_eq!(panel(99_999_999), "1.000亿");
+        assert_eq!(panel(468_610_000), "4.686亿");
+        assert_eq!(token_amount(468_610_000, "zh-cn", false), "4.7亿");
+        assert_eq!(token_amount(12_350_000, "zh-tw", true), "1.235千萬");
+        assert_eq!(token_amount(12_350_000, "en", true), "12,350,000");
+    }
+
+    #[test]
+    fn codex_visibility_and_missing_windows() {
+        let mut st = state();
+        let mut plan = Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), ..Default::default() };
+        assert_eq!(windows(&plan).collect::<Vec<_>>(), [("7d", None)]);
+        plan.windows.push(Window { label: String::new(), length: FIVE, used: 100.0, resets_at: 0 });
+        assert_eq!(windows(&plan).count(), 2);
+        assert!(detail(&st, &plan).contains("5h 0%"));
+        st.accounts.push(plan);
+        st.codex.tokens = Some(24680);
+        st.codex.top = vec![("Example".into(), 24680)];
+        let ctx = screen(1080.0);
+        let easel = Easel::new();
+        let draw = |st: &State| easel.draw(st, ctx, (340.0, 40.0), |ui| bar::draw(ui, Island::Ai)).spots.remove(0).detail;
+        assert!(draw(&st).contains("24,680"));
+        let panel = crate::state::What::Widget(Island::Ai);
+        let (w, h) = widgets::size(&st, ctx, &panel);
+        let (_, body) = easel.draw(&st, ctx, (w, h), |ui| widgets::draw(ui, &panel)).body.unwrap();
+        let out = easel.draw(&st, ctx, (w - 36.0, body), |ui| widgets::body(ui, &panel));
+        assert!(st.wanted.borrow().contains(crate::icons::CHATGPT));
+        let sum = out.spots.iter().find(|s| s.label == tr("Today's chats")).unwrap();
+        assert_eq!(sum.tip.as_deref(), Some("24,680 Token"));
+        let chat = out.spots.iter().find(|s| s.label == "Example").unwrap();
+        assert!(chat.detail.contains("24,680") && chat.r.bottom() <= body);
+        st.cfg.ai.codex_status = false;
+        assert!(!draw(&st).contains("24,680"));
+        st.cfg.ai.codex_status = true;
+        st.cfg.ai.accounts.insert("codex".into(), Seat::Panel);
+        assert!(draw(&st).is_empty());
+        assert_eq!(widgets::size(&st, ctx, &panel), (w, h));
+        st.cfg.ai.accounts.insert("codex".into(), Seat::Hidden);
+        assert_ne!(widgets::size(&st, ctx, &panel), (w, h));
+    }
+}

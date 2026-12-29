@@ -1,5 +1,6 @@
 //! The panels that open above the smaller islands.
 use super::bar::*;
+use super::codex;
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::config::{Count, Island, Seat, Units};
@@ -385,15 +386,16 @@ fn trouble(p: &Plan, now: i64) -> Option<String> {
     let soon = p.windows.iter().filter(|w| w.used < 99.5).filter_map(|w| Some((w.runs_out(now)?, w)));
     soon.min_by_key(|s| s.0).map(|(s, w)| format!("{}: {}", window_name(w), tr("at this pace runs out in {}").replace("{}", &span(s))))
 }
-fn plan_height(p: &Plan, now: i64) -> f32 {
+fn plan_height(st: &State, p: &Plan, now: i64) -> f32 {
     let lines = trouble(p, now).is_some() as u8 + (p.spare > 0) as u8;
-    26.0 + HEAD + p.windows.len() as f32 * LIMIT + lines as f32 * LINE
+    let extra = if codex::enabled(st, p) { codex::height(st) + if codex::missing_week(p) { LINE } else { 0.0 } } else { 0.0 };
+    26.0 + HEAD + p.windows.len() as f32 * LIMIT + lines as f32 * LINE + extra
 }
 fn plans_height(st: &State) -> f32 {
     // The scroll extent and the space reserved by size() must agree. A gap
     // belongs between cards, never after the last one.
     let now = utc(st);
-    plans(st).enumerate().map(|(i, p)| plan_height(p, now) + if i == 0 { 0.0 } else { GAP }).sum()
+    plans(st).enumerate().map(|(i, p)| plan_height(st, p, now) + if i == 0 { 0.0 } else { GAP }).sum()
 }
 
 fn limits(ui: &mut Ui, mut a: Rect) {
@@ -419,22 +421,32 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
     let mut q = r.inset(15.0, 13.0);
     let mut h = q.cut_top(HEAD).inset(0.0, 1.0);
     h.h = 22.0;
-    // The program of that service lends its icon, if it is here.
-    let app = st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&p.maker)).or_else(|| st.apps.iter().find(|a| a.name.starts_with(&p.maker)));
     let icon = h.cut_left(22.0);
-    match app {
-        Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
-        None => letter(ui.p, &c, &p.maker, icon),
+    if p.id == "codex" {
+        ui.picture(&IconRef::File(crate::icons::CHATGPT.into()), icon);
+    } else {
+        // The program of that service lends its icon, if it is here.
+        let app = st.apps.iter().find(|a| a.name.eq_ignore_ascii_case(&p.maker)).or_else(|| st.apps.iter().find(|a| a.name.starts_with(&p.maker)));
+        match app {
+            Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
+            None => letter(ui.p, &c, &p.maker, icon),
+        }
     }
     h.cut_left(9.0);
-    if now - p.seen > 1800 {
+    if p.seen > 0 && now - p.seen > 1800 {
         let old = tr("Last seen {} ago").replace("{}", &span(now - p.seen));
         let w = ui.p.measure(&old, 11.5, 400) + 4.0;
         ui.right(&old, h.cut_right(w), 11.5, 400, c.faint);
     }
     let w = ui.p.measure(&p.name, 14.0, 600).min(h.w) + 7.0;
     ui.text(&p.name, h.cut_left(w), 14.0, 600, c.text);
-    if p.name != p.maker {
+    let is_codex = codex::enabled(st, p);
+    if is_codex {
+        h.cut_left(4.0);
+        ui.p.circle(h.x + 3.0, h.cy(), 3.0, codex::color(st));
+        h.cut_left(12.0);
+        ui.text(&codex::status(st), h, 12.5, 400, c.dim);
+    } else if p.name != p.maker {
         ui.text(&p.maker, h, 12.0, 400, c.faint);
     }
     for w in &p.windows {
@@ -452,7 +464,8 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
         };
         let long = ui.p.measure(&when, 12.0, 400) + 6.0;
         ui.right(&when, t.cut_right(long), 12.0, 400, c.faint);
-        ui.text(&window_name(&w), t, 13.0, 400, c.dim);
+        let name = if is_codex { codex::window_name(&w) } else { window_name(&w) };
+        ui.text(&name, t, 13.0, 400, c.dim);
         let bar = rect(l.x, l.y + 5.0, l.w, 7.0);
         ui.p.fill(bar, 3.5, load_track(&c, v));
         if shown > 0.0 {
@@ -464,11 +477,19 @@ fn plan(ui: &mut Ui, r: Rect, p: &Plan) {
             ui.p.fill(rect(x.clamp(bar.x + 1.0, bar.right() - 3.0), bar.y - 2.0, 2.0, 11.0), 1.0, c.text.alpha(0.55));
         }
     }
+    if is_codex && codex::missing_week(p) {
+        let row = q.cut_top(LINE);
+        ui.text("7d", row, 13.0, 400, c.dim);
+        ui.right(tr("No numbers yet"), row, 12.0, 400, c.faint);
+    }
     if let Some(t) = trouble(p, now) {
         ui.text(&t, q.cut_top(LINE), 12.0, 400, c.warn);
     }
     if p.spare > 0 {
         ui.text(&plural(p.spare as u64, "reset left to use", "resets left to use"), q.cut_top(LINE), 12.0, 400, c.dim);
+    }
+    if is_codex {
+        codex::chats(ui, &mut q);
     }
 }
 
@@ -650,7 +671,7 @@ pub fn body(ui: &mut Ui, w: &What) {
             if i > 0 {
                 a.cut_top(GAP);
             }
-            plan(ui, a.cut_top(plan_height(p, now)), p);
+            plan(ui, a.cut_top(plan_height(st, p, now)), p);
         }
         return;
     }

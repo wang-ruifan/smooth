@@ -451,7 +451,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.downloads",
         ],
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
-        Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.number", "ai.count", "ai.detail", "ai.warn"],
+        Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.codex_status", "ai.number", "ai.count", "ai.detail", "ai.warn"],
         Page::Feeds => &["weather.units", "weather.air"],
         Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
         Page::About => &["general.updates"],
@@ -1163,6 +1163,9 @@ fn ai(l: &mut List) {
         }
     }
     l.section(tr("On the bar"));
+    if cfg.ai.codex {
+        l.toggle(tr("Codex status and tokens"), "", cfg.ai.codex_status, |c| c.ai.codex_status ^= true);
+    }
     l.pick(
         tr("How much to show"),
         tr("A click always shows everything"),

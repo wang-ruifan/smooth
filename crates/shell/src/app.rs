@@ -110,6 +110,7 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    Codex,
     Agents,
     /// Has somebody else changed the settings file?
     Reread,
@@ -1059,6 +1060,15 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai);
                 self.after(Tick::Limits, if self.st.cfg.bar.zone(Island::Ai).is_some() { 60_000 } else { 600_000 });
             }
+            Tick::Codex => {
+                let cfg = &self.st.cfg;
+                let seat = cfg.ai.accounts.get("codex").copied().unwrap_or(Seat::Bar);
+                let on_bar = seat == Seat::Bar && cfg.ai.codex_status && cfg.bar.zone(Island::Ai).is_some();
+                if cfg.ai.codex && seat != Seat::Hidden && (on_bar || self.panel() == Some(&What::Widget(Island::Ai))) && self.st.accounts.iter().any(|p| p.id == "codex") {
+                    jobs::codex_status(&self.link);
+                    self.after(Tick::Codex, self.pause());
+                }
+            }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
                 if now != self.agents_at {
@@ -1795,6 +1805,13 @@ impl App {
                     self.dirty |= topic::LIMITS;
                 }
                 self.limits();
+                self.after(Tick::Codex, 0);
+            }
+            Msg::Codex(snapshot) => {
+                if st.cfg.ai.codex && st.codex != snapshot {
+                    st.codex = snapshot;
+                    self.dirty |= topic::LIMITS;
+                }
             }
             Msg::Release(a) => self.newest(a),
             Msg::Fetched(v) => {
@@ -3363,7 +3380,10 @@ impl App {
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }
-        if was.ai != now.ai {
+        if was.ai != now.ai || was.bar.zone(Island::Ai) != now.bar.zone(Island::Ai) {
+            if !now.ai.codex {
+                self.st.codex = Default::default();
+            }
             self.after(Tick::Limits, 0);
         }
         if now.general.updates && !was.general.updates {

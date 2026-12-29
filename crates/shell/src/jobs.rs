@@ -101,6 +101,7 @@ pub enum Msg {
     Events(u64, Vec<Event>),
     Github(u64, Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
+    Codex(smooth_core::codex::Snapshot),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
@@ -554,6 +555,10 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(own);
         }
         all = usage::merge(all);
+        // 保留有本地对话但尚未上报额度的账号。
+        if home.as_ref().is_some_and(|p| p.join("sessions").is_dir() || p.join("archived_sessions").is_dir()) && !all.iter().any(|p| p.id == "codex") {
+            all.push(Plan { id: "codex".into(), maker: "Codex".into(), name: "Codex".into(), ..Default::default() });
+        }
         // Claude and Codex first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
         all.sort_by_key(|p| match p.id.as_str() {
@@ -627,6 +632,17 @@ fn claude_app(f: Dated) -> Option<Plan> {
 }
 fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
+}
+pub fn codex_status(link: &Link) {
+    let link = link.clone();
+    thread("codex-status", move || {
+        static READER: Mutex<Option<os::codex::Reader>> = Mutex::new(None);
+        let Ok(mut reader) = READER.try_lock() else { return };
+        let Some(home) = codex_home() else { return };
+        let hooks = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join(r"CodexStatus\hook-state.json"));
+        let status = reader.get_or_insert_with(Default::default).snapshot(&home, hooks.as_deref(), os::util::now());
+        link.send(Msg::Codex(status));
+    });
 }
 fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
     use std::io::{Read, Seek, SeekFrom};

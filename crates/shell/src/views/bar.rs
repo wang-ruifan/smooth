@@ -1,4 +1,5 @@
 //! The bar: the islands and the pill at rest.
+use super::codex;
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
@@ -64,6 +65,14 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
     }
     fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.sh.measure(s, size, weight, None).0
+    }
+    fn stacked(&mut self, main: &str, sub: &str, min: f32) {
+        let c = self.c;
+        let w = self.wide(sub, 11.0, 400).max(self.wide(main, 12.5, 600)).max(min).ceil() + 1.0;
+        self.add(w, |ui, r| {
+            ui.center(main, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
+            ui.center(sub, rect(r.x, r.cy() + 1.0, r.w, 14.0), 11.0, 400, c.dim);
+        });
     }
     fn icon(&mut self, glyph: char, size: f32, col: Color) {
         self.add(size + 2.0, |ui, r| ui.p.icon(glyph, r, size, col));
@@ -166,7 +175,8 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
         }),
         Island::Network => format!("{} {}, {} {}", tr("Download"), speed(&st.cfg.bar, s.down), tr("Upload"), speed(&st.cfg.bar, s.up)),
         Island::Ai => {
-            let all: Vec<_> = on_bar(st).map(|(p, w)| format!("{} {}: {}", p.name, super::widgets::window_name(&w), limit(&st.cfg.ai, w.used))).collect();
+            let mut all: Vec<_> = codex_on_bar(st).map(|p| codex::detail(st, p)).into_iter().collect();
+            all.extend(on_bar(st).map(|(p, w)| format!("{} {}: {}", p.name, super::widgets::window_name(&w), limit(&st.cfg.ai, w.used))));
             all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
@@ -208,10 +218,16 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
     }
 }
 
+fn accounts(st: &State) -> impl Iterator<Item = &smooth_core::usage::Plan> {
+    let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
+    st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).map(|x| x.0)
+}
+fn codex_on_bar(st: &State) -> Option<&smooth_core::usage::Plan> {
+    accounts(st).find(|p| st.cfg.ai.codex_status && codex::enabled(st, p))
+}
 /// The AI accounts on the bar, each with the limit that stands for it.
 fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
-    let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
-    st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+    accounts(st).filter(|p| !st.cfg.ai.codex_status || !codex::enabled(st, p)).filter_map(|p| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
 }
 
 /// 0–1, also of nothing.
@@ -620,11 +636,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     return f.text(&date, 13.0, 400, c.dim);
                 }
                 if st.cfg.status.two_lines && !date.is_empty() {
-                    let w = f.wide(&date, 11.0, 400).max(f.wide(&time, 12.5, 600)).max(f.wide(&like, 12.5, 600)).ceil() + 1.0;
-                    return f.add(w, |ui, r| {
-                        ui.center(&time, rect(r.x, r.cy() - 16.0, r.w, 17.0), 12.5, 600, c.text);
-                        ui.center(&date, rect(r.x, r.cy() + 1.0, r.w, 14.0), 11.0, 400, c.dim);
-                    });
+                    return f.stacked(&time, &date, f.wide(&like, 12.5, 600));
                 }
                 if !date.is_empty() {
                     f.text(&date, 13.0, 400, c.dim);
@@ -703,9 +715,42 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Ai => {
             let mut any = false;
             let cfg = &st.cfg.ai;
+            if let Some(plan) = codex_on_bar(st) {
+                f.gap(18.0 - before);
+                f.add(6.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.0, codex::color(st)));
+                f.gap(9.0);
+                f.stacked(&codex::status(st), &format!("{} Token", codex::compact(st.codex.tokens)), f.wide("88.8M Token", 11.0, 400));
+                let now = utc(st);
+                for (label, window) in codex::windows(plan) {
+                    f.gap(17.0);
+                    let used = window.map(|w| w.current(now).used / 100.0);
+                    f.add(24.0, |ui, r| {
+                        if let Some(v) = used {
+                            ui.p.ring(r.cx(), r.cy(), 11.0, 2.4, cfg.shown(v), load_color(&c, v), load_track(&c, v));
+                        } else {
+                            for i in 0..12 {
+                                let start = i as f32 / 12.0;
+                                ui.p.arc(r.cx(), r.cy(), 11.0, 2.0, start, start + 0.03, c.faint);
+                            }
+                        }
+                        ui.center(label, r, 10.0, 600, c.dim);
+                    });
+                    f.gap(5.0);
+                    let amount = used.map_or_else(|| "—".into(), |v| percent(cfg.shown(v)));
+                    let when = window.map_or_else(|| tr("No numbers yet").into(), |w| codex::reset(w.resets_at, now));
+                    f.stacked(&amount, &when, f.wide(&percent(1.0), 12.5, 600));
+                }
+                if on_bar(st).next().is_none() {
+                    return f.gap(11.0);
+                }
+                any = true;
+            }
             if cfg.detail == Detail::Rings && on_bar(st).next().is_some() {
                 // One small thing, quiet until a limit is nearly used up. The rest is a click away.
-                f.x = (f.h - 24.0) / 2.0;
+                if !any {
+                    f.x = 0.0;
+                }
+                f.gap((f.h - 24.0) / 2.0);
                 f.add(24.0, |ui, r| {
                     for (i, (_, w)) in on_bar(st).take(3).enumerate() {
                         let v = w.used / 100.0;

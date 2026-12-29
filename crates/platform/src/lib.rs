@@ -7,6 +7,7 @@ pub mod apps;
 pub mod audio;
 pub mod badges;
 pub mod clipboard;
+pub mod codex;
 mod counters;
 pub mod desks;
 pub mod downloads;

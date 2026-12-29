@@ -18,8 +18,15 @@ pub const FACE: &str = "face:";
 /// Pictures to look at closely: only a few of them are kept.
 pub const BIG: &str = "big:";
 
+/// 固定使用 ChatGPT 原生图标，避免匹配到同名前缀的应用。
+pub const CHATGPT: &str = "chatgpt:";
+
 /// Slow; runs on a worker thread. `window` is one of the app's, if it has any.
 pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
+    if key == CHATGPT {
+        let bytes: &[u8] = if LIGHT.load(Relaxed) { include_bytes!("../res/chatgpt-light.png") } else { include_bytes!("../res/chatgpt-dark.png") };
+        return image::decode(bytes, 64).ok();
+    }
     if let Some(p) = key.strip_prefix("preview:") {
         return apps::preview(p, 256);
     }

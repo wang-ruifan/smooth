@@ -6,6 +6,7 @@ pub mod bluetooth;
 pub mod bubble;
 pub mod calc;
 pub mod codes;
+pub mod codex;
 pub mod config;
 pub mod counters;
 pub mod date;
