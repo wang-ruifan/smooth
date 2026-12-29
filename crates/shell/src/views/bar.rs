@@ -561,26 +561,27 @@ fn traffic_curves(st: &State) -> [[f32; TRAFFIC_SAMPLES]; 2] {
 }
 
 fn network(f: &mut Flow, st: &State) {
-    const PLOT: f32 = 28.0;
+    const PLOT: f32 = 34.0;
     let (c, bar) = (f.c, &st.cfg.bar);
     let [up, down] = network_speeds(st);
     let wide = wide_speed(bar);
     let parts = [&up, &down, &wide].map(|s| s.split_once(' ').unwrap_or((s, "")));
-    // 居中排布两行数值，固定箭头和曲线的位置。
+    // 对齐两行数字，固定箭头和曲线的位置。
     let numbers = parts[..2].iter().map(|(v, _)| f.wide(v, 12.5, 600)).fold(0.0, f32::max).ceil() + 1.0;
     // 预留四位数，容纳四舍五入后的 1000 Kbps。
     let reserve = numbers.max(f.wide(if bar.bits { "1000" } else { parts[2].0 }, 12.5, 600).ceil() + 1.0);
     let units = parts.iter().map(|(_, u)| f.wide(u, 10.5, 400)).fold(0.0, f32::max).ceil() + 1.0;
     let full = bar.meters == Meters::Full;
-    f.add(12.0 + reserve + 3.0 + units + if full { PLOT + 5.0 } else { 0.0 }, |ui, r| {
+    let gap = 1.0 + ((reserve - numbers) / 4.0).min(3.0);
+    f.add(11.0 + reserve + 2.0 + units + if full { PLOT + 3.0 } else { 0.0 }, |ui, r| {
         let curves = full.then(|| traffic_curves(st));
         for (i, (arrow, col)) in [("↑", c.good), ("↓", c.accent)].into_iter().enumerate() {
             let (v, unit) = parts[i];
             let mut row = r.center(r.w, 16.0).offset(0.0, if i == 0 { -8.0 } else { 8.0 });
             ui.center(arrow, row.cut_left(10.0), 13.0, 600, col);
-            row.cut_left(2.0 + (reserve - numbers) / 2.0);
+            row.cut_left(gap);
             ui.right(v, row.cut_left(numbers), 12.5, 600, c.text);
-            row.cut_left(3.0);
+            row.cut_left(2.0);
             ui.text(unit, row.cut_left(units).offset(0.0, 0.5), 10.5, 400, c.dim);
             if let Some(curves) = &curves {
                 let points = &curves[i];
@@ -708,7 +709,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
     let form = if i.meter() { st.cfg.bar.meters } else { Meters::Full };
     // A ring is as far from the round end as from the edges.
     let (before, after) = match form {
-        _ if i == Island::Network => (10.0, 12.0),
+        Meters::Full if i == Island::Network => (9.0, 11.0),
+        _ if i == Island::Network => (12.0, 12.0),
         Meters::Full => (10.0, 14.0),
         Meters::Compact => (8.0, 11.0),
         Meters::Number => (12.0, 12.0),
@@ -1551,7 +1553,7 @@ mod tests {
                 let layout = size(&st, sh, ctx, Island::Network);
                 assert!(layout.0 <= 130.0 && layout.1 == H, "{layout:?}");
                 sh.cut();
-                for rates in [(4096.0, 1024.0), (124_999.0, 93.1e6), (12.4e6, 863_232.0), (1.25e9, 312.5e6)] {
+                for rates in [(4096.0, 1024.0), (93.1e6, 11.1e6), (124_999.0, 93.1e6), (12.4e6, 863_232.0), (1.25e9, 312.5e6)] {
                     (st.stats.down, st.stats.up) = rates;
                     assert_eq!(size(&st, sh, ctx, Island::Network), layout, "{form:?} {bits} {rates:?}");
                     let out = easel.draw(&st, ctx, layout, |ui| draw(ui, Island::Network));
