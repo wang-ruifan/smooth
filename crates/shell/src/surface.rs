@@ -89,22 +89,35 @@ impl Drop for DragIcon {
 }
 
 struct Indicator {
-    visual: ShapeVisual,
+    visual: ContainerVisual,
     style: (f32, Color, Pulse),
 }
 
 impl Indicator {
-    fn new(c: &Compositor, diameter: f32, color: Color, pulse: Pulse) -> Result<Self> {
-        let visual = c.CreateShapeVisual()?;
-        visual.SetSize(Vector2 { X: diameter, Y: diameter })?;
-        let circle = c.CreateEllipseGeometry()?;
-        let radius = Vector2 { X: diameter / 2.0, Y: diameter / 2.0 };
-        circle.SetRadius(radius)?;
-        circle.SetCenter(radius)?;
-        let shape = c.CreateSpriteShapeWithGeometry(&circle)?;
-        shape.SetFillBrush(&c.CreateColorBrushWithColor(ui_color(color))?)?;
-        visual.Shapes()?.Append(&shape)?;
+    fn new(c: &Compositor, size: f32, color: Color, pulse: Pulse) -> Result<Self> {
+        let visual = c.CreateContainerVisual()?;
+        let bounds = Vector2 { X: size, Y: size };
+        visual.SetSize(bounds)?;
+        let brush = c.CreateColorBrushWithColor(ui_color(color))?;
+        for (i, r) in pulse.parts(size).enumerate() {
+            let part = c.CreateShapeVisual()?;
+            part.SetSize(bounds)?;
+            let geo = c.CreateRoundedRectangleGeometry()?;
+            geo.SetSize(Vector2 { X: r.w, Y: r.h })?;
+            geo.SetOffset(Vector2 { X: r.x, Y: r.y })?;
+            geo.SetCornerRadius(Vector2 { X: r.h / 2.0, Y: r.h / 2.0 })?;
+            let shape = c.CreateSpriteShapeWithGeometry(&geo)?;
+            shape.SetFillBrush(&brush)?;
+            part.Shapes()?.Append(&shape)?;
+            Self::animate(c, &part, pulse, i, size)?;
+            visual.Children()?.InsertAtTop(&part)?;
+        }
+        Ok(Self { visual, style: (size, color, pulse) })
+    }
+
+    fn animate(c: &Compositor, part: &ShapeVisual, pulse: Pulse, index: usize, size: f32) -> Result<()> {
         let a = c.CreateScalarKeyFrameAnimation()?;
+        let ease = |x| c.CreateCubicBezierEasingFunction(Vector2 { X: x, Y: 0.0 }, Vector2 { X: 1.0 - x, Y: 1.0 });
         match pulse {
             Pulse::Breathe => {
                 let linear = c.CreateLinearEasingFunction()?;
@@ -114,28 +127,50 @@ impl Indicator {
                 a.SetDuration(span(Duration::from_millis(1300)))?;
             }
             Pulse::Double => {
-                let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.4, Y: 0.0 }, Vector2 { X: 0.6, Y: 1.0 })?;
+                let ease = ease(0.4)?;
                 a.InsertKeyFrame(0.0, 0.3)?;
                 for (at, opacity) in [(0.1, 1.0), (0.2, 0.3), (0.3, 1.0), (0.4, 0.3), (1.0, 0.3)] {
                     a.InsertKeyFrameWithEasingFunction(at, opacity, &ease)?;
                 }
                 a.SetDuration(span(Duration::from_secs(2)))?;
             }
+            Pulse::Cursor => {
+                let ease = ease(0.42)?;
+                a.InsertKeyFrame(0.0, 1.0)?;
+                for (at, opacity) in [(0.42, 1.0), (0.61, 0.12), (0.8, 0.12), (1.0, 1.0)] {
+                    a.InsertKeyFrameWithEasingFunction(at, opacity, &ease)?;
+                }
+                a.SetDuration(span(Duration::from_millis(1240)))?;
+            }
+            Pulse::Typing => {
+                let ease = ease(0.42)?;
+                let lift = c.CreateScalarKeyFrameAnimation()?;
+                for anim in [&a, &lift] {
+                    anim.SetDuration(span(Duration::from_millis(1850)))?;
+                    anim.SetDelayTime(span(Duration::from_millis(220 * index as u64)))?;
+                    anim.SetDelayBehavior(AnimationDelayBehavior::SetInitialValueBeforeDelay)?;
+                }
+                for (at, y, opacity) in [(0.0, 0.4, 0.48), (0.2, -1.45, 1.0), (0.44, 0.4, 0.48), (1.0, 0.4, 0.48)] {
+                    lift.InsertKeyFrameWithEasingFunction(at, y * size / 20.0, &ease)?;
+                    a.InsertKeyFrameWithEasingFunction(at, opacity, &ease)?;
+                }
+                lift.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                part.StartAnimation(h!("Offset.Y"), &lift)?;
+            }
         }
         a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
-        visual.StartAnimation(h!("Opacity"), &a)?;
-        Ok(Self { visual, style: (diameter, color, pulse) })
+        part.StartAnimation(h!("Opacity"), &a)
     }
 
-    // 复用指示灯，避免刷新用量时重启动画。
+    // 复用状态图标，避免刷新用量时重启动画。
     fn sync(slot: &mut Option<Self>, cx: &Cx, kids: &VisualCollection, spec: Option<(Rect, Color, Pulse)>) -> Result<()> {
         let style = spec.map(|(r, color, pulse)| (r.w * cx.scale, color, pulse));
         if slot.as_ref().map(|light| light.style) != style {
             if let Some(old) = slot.take() {
                 kids.Remove(&old.visual)?;
             }
-            if let Some((diameter, color, pulse)) = style {
-                let light = Self::new(&cx.gfx.compositor, diameter, color, pulse)?;
+            if let Some((size, color, pulse)) = style {
+                let light = Self::new(&cx.gfx.compositor, size, color, pulse)?;
                 kids.InsertAtTop(&light.visual)?;
                 *slot = Some(light);
             }
@@ -1405,6 +1440,16 @@ mod tests {
         assert_eq!(slot.as_ref().unwrap().visual, first);
         Indicator::sync(&mut slot, &cx, &kids, dot(20.0, Pulse::Double)).unwrap();
         assert_ne!(slot.as_ref().unwrap().visual, first);
+        let icon = |x, pulse| Some((rect(x, 12.0, 16.0, 16.0), st.pal.good, pulse));
+        Indicator::sync(&mut slot, &cx, &kids, icon(10.0, Pulse::Cursor)).unwrap();
+        let cursor = slot.as_ref().unwrap().visual.clone();
+        assert_eq!(cursor.Children().unwrap().Count().unwrap(), 1);
+        Indicator::sync(&mut slot, &cx, &kids, icon(18.0, Pulse::Cursor)).unwrap();
+        assert_eq!(slot.as_ref().unwrap().visual, cursor);
+        Indicator::sync(&mut slot, &cx, &kids, icon(18.0, Pulse::Typing)).unwrap();
+        let chat = &slot.as_ref().unwrap().visual;
+        assert_ne!(*chat, cursor);
+        assert_eq!(chat.Children().unwrap().Count().unwrap(), 3);
         assert_eq!(kids.Count().unwrap(), 1);
         Indicator::sync(&mut slot, &cx, &kids, None).unwrap();
         assert_eq!(kids.Count().unwrap(), 0);

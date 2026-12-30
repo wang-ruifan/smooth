@@ -230,6 +230,30 @@ impl PartialEq for Drawn {
 pub enum Pulse {
     Breathe,
     Double,
+    Cursor,
+    Typing,
+}
+
+impl Pulse {
+    /// 让静态绘制和合成动画共用图标内的坐标。
+    pub fn parts(self, size: f32) -> impl Iterator<Item = Rect> {
+        let k = size / 20.0;
+        let count = if self == Self::Typing { 3 } else { 1 };
+        (0..count).map(move |i| match self {
+            Self::Cursor => rect(9.55 * k, 14.15 * k, 9.7 * k, 2.5 * k),
+            Self::Typing => rect((4.9 + 3.9 * i as f32) * k, 7.5 * k, 2.4 * k, 2.4 * k),
+            Self::Breathe | Self::Double => rect(0.0, 0.0, size, size),
+        })
+    }
+
+    pub fn paint(self, p: &mut Painter, area: Rect, color: Color) {
+        p.inner(area, |p| {
+            p.mirror(false);
+            for r in self.parts(area.w) {
+                p.fill(r, r.h / 2.0, color);
+            }
+        });
+    }
 }
 
 /// Everything a view declares besides what it paints.

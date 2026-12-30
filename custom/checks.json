@@ -41,6 +41,7 @@
   { "feature": "Codex 状态和用量", "file": "crates/platform/src/codex.rs", "contains": "codex_reads_only_complete_records_and_follows_archives" },
   { "feature": "Codex 状态和用量", "file": "crates/shell/src/views/bar.rs", "contains": "codex::windows(plan)" },
   { "feature": "Codex 状态和用量", "file": "crates/shell/src/views/codex.rs", "contains": "codex_indicator_respects_activity_and_motion_settings" },
+  { "feature": "Codex 状态和用量", "file": "crates/shell/src/views/codex.rs", "contains": "codex_terminal_cursor_and_chat_dots_keep_their_static_positions" },
   { "feature": "Codex 状态和用量", "file": "crates/shell/src/views/widgets.rs", "contains": "crate::icons::CHATGPT" },
   { "feature": "Codex 状态和用量", "file": "crates/shell/src/views/codex.rs", "contains": "codex_chinese_token_units" },
   { "feature": "Codex 状态和用量", "file": "crates/shell/src/views/bar.rs", "contains": "codex_status_keeps_other_accounts_and_official_rings" },

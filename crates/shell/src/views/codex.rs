@@ -4,6 +4,7 @@ use crate::state::{Act, State};
 use crate::ui::{tenths, Pulse, Role, Ui};
 use smooth_core::agents::Phase;
 use smooth_core::codex::Chat;
+use smooth_core::color::rgb;
 use smooth_core::date::{minutes, Date, DAY};
 use smooth_core::i18n::{language_code, span, tr};
 use smooth_core::usage::{Plan, Window};
@@ -138,6 +139,52 @@ pub fn detail(st: &State, plan: &Plan) -> String {
     parts.join("  ·  ")
 }
 
+pub fn bar_indicator(ui: &mut Ui, area: Rect) {
+    let (c, phase) = (ui.c, ui.st.codex.phase);
+    let (color, pulse) = match phase {
+        Some(Phase::Approval | Phase::Question) => {
+            let color = if c.edge.is_some() { c.warn } else { rgb(if c.dark { 0xf5be60 } else { 0x975509 }) };
+            let bubble = [
+                (4.2, 2.0),
+                (11.8, 2.0),
+                (13.0, 2.3),
+                (13.9, 3.2),
+                (14.2, 4.4),
+                (14.2, 9.4),
+                (13.9, 10.6),
+                (13.0, 11.5),
+                (11.8, 11.8),
+                (7.2, 11.8),
+                (2.8, 14.2),
+                (3.3, 11.5),
+                (2.1, 10.6),
+                (1.8, 9.4),
+                (1.8, 4.4),
+                (2.1, 3.2),
+                (3.0, 2.3),
+                (4.2, 2.0),
+            ];
+            ui.p.polyline(area, &bubble, 1.45, color);
+            (color, Pulse::Typing)
+        }
+        _ => {
+            let color = match phase {
+                Some(Phase::Working) if c.edge.is_some() => c.good,
+                Some(Phase::Working) => rgb(if c.dark { 0x51d39e } else { 0x087957 }),
+                Some(Phase::Failed) => c.bad,
+                _ => c.faint,
+            };
+            ui.p.polyline(area, &[(1.6, 3.7), (6.1, 8.0), (1.6, 12.3)], 1.75, color);
+            (color, Pulse::Cursor)
+        }
+    };
+    if matches!(phase, Some(Phase::Working | Phase::Approval | Phase::Question)) && ui.st.moves() && !ui.st.saving() {
+        ui.out.pulse = Some((area, color, pulse));
+    } else {
+        pulse.paint(ui.p, area, color);
+    }
+}
+
 pub fn indicator(ui: &mut Ui, area: Rect) {
     let c = ui.c;
     let (color, pulse) = match ui.st.codex.phase {
@@ -146,11 +193,7 @@ pub fn indicator(ui: &mut Ui, area: Rect) {
         Some(Phase::Working) => (c.good, Some(Pulse::Breathe)),
         _ => (c.faint, None),
     };
-    let diameter = area.w.min(10.0);
-    let dot = area.center(diameter, diameter);
-    if area.w > diameter {
-        ui.p.circle(area.cx(), area.cy(), area.w / 2.0, color.alpha(color.a * 0.16));
-    }
+    let dot = area.center(area.w, area.w);
     if let Some(pulse) = pulse.filter(|_| ui.st.moves() && !ui.st.saving()) {
         ui.out.pulse = Some((dot, color, pulse));
     } else {
@@ -262,18 +305,55 @@ mod tests {
             let size = bar::size(st, &easel.gfx.shared, ctx, Island::Ai);
             easel.draw(st, ctx, size, |ui| bar::draw(ui, Island::Ai)).pulse
         };
-        let dot = smooth_core::rect(13.0, 15.0, 10.0, 10.0);
-        st.codex.phase = Some(Phase::Working);
-        assert_eq!(pulse(&st), Some((dot, st.pal.good, Pulse::Breathe)));
-        st.codex.phase = Some(Phase::Idle);
-        assert_eq!(pulse(&st), None);
-        st.codex.phase = Some(Phase::Question);
-        assert_eq!(pulse(&st), Some((dot, st.pal.warn, Pulse::Double)));
-        st.cfg.look.animations = Animations::Off;
-        assert_eq!(pulse(&st), None);
-        st.cfg.look.animations = Animations::On;
-        st.cfg.look.saving = Saving::Always;
-        assert_eq!(pulse(&st), None);
+        let icon = smooth_core::rect(10.0, 12.0, 16.0, 16.0);
+        for (phase, color, motion) in [(Phase::Working, rgb(0x51d39e), Pulse::Cursor), (Phase::Question, rgb(0xf5be60), Pulse::Typing), (Phase::Approval, rgb(0xf5be60), Pulse::Typing)] {
+            st.codex.phase = Some(phase);
+            st.cfg.look.saving = Saving::Never;
+            assert_eq!(pulse(&st), Some((icon, color, motion)));
+            st.cfg.look.animations = Animations::Off;
+            assert_eq!(pulse(&st), None);
+            st.cfg.look.animations = Animations::On;
+            st.cfg.look.saving = Saving::Always;
+            assert_eq!(pulse(&st), None);
+        }
+        st.cfg.look.saving = Saving::Never;
+        for phase in [None, Some(Phase::Idle), Some(Phase::Done), Some(Phase::Failed)] {
+            st.codex.phase = phase;
+            assert_eq!(pulse(&st), None);
+        }
+    }
+
+    #[test]
+    fn codex_terminal_cursor_and_chat_dots_keep_their_static_positions() {
+        use smooth_core::config::Animations;
+        let mut st = state();
+        let easel = Easel::new();
+        let paint = |st: &State| {
+            easel
+                .gfx
+                .offscreen(32, 32, 2.0, |p| {
+                    let mut ui = Ui::new(p, st, screen(1080.0));
+                    bar_indicator(&mut ui, smooth_core::rect(0.0, 0.0, 16.0, 16.0));
+                    if let Some((r, color, pulse)) = ui.done().pulse {
+                        pulse.paint(p, r, color);
+                    }
+                })
+                .unwrap()
+        };
+        for (phase, points) in [(Phase::Working, &[(11, 16), (23, 24)][..]), (Phase::Question, &[(16, 4), (9, 14), (16, 14), (22, 14)][..])] {
+            st.codex.phase = Some(phase);
+            st.cfg.look.animations = Animations::On;
+            let active = paint(&st);
+            for &(x, y) in points {
+                assert!(active[(y * 32 + x) * 4 + 3] > 0);
+            }
+            assert_eq!(active[(18 * 32 + 16) * 4 + 3], 0);
+            st.cfg.look.animations = Animations::Off;
+            assert_eq!(paint(&st), active);
+            st.rtl = true;
+            assert_eq!(paint(&st), active);
+            st.rtl = false;
+        }
     }
 
     #[test]

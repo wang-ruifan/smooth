@@ -222,8 +222,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.argus = Some(Snapshot { request, exe: "argus.exe".into(), sensors, rows, history });
             What::Widget(island)
         }
-        "codex" | "codex-week" | "codex-panel" | "codex-week-panel" | "codex-week-recent-panel" => {
+        "codex" | "codex-week" | "codex-week-question" | "codex-panel" | "codex-week-panel" | "codex-week-recent-panel" => {
             st.accounts.retain(|p| p.id == "codex");
+            if name == "codex-week-question" {
+                st.codex.phase = Some(Phase::Question);
+                st.codex.count = 1;
+            }
             st.codex_recent = name == "codex-week-recent-panel";
             if name.starts_with("codex-week") {
                 let now = crate::views::bar::utc(st);
@@ -895,8 +899,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
         let mut ui = Ui::new(p, st, ctx);
         views::draw(&mut ui, w);
         out = ui.done();
-        if let Some((r, c, _)) = out.pulse {
-            p.circle(r.cx(), r.cy(), r.w / 2.0, c);
+        if let Some((r, c, pulse)) = out.pulse {
+            pulse.paint(p, r, c);
         }
         if let Some((r, q)) = out.ring {
             p.stroke(r, q, 2.0, st.pal.accent);
@@ -940,8 +944,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
                     }
                 }
                 let o = ui.done();
-                if let Some((r, c, _)) = o.pulse {
-                    p.circle(r.cx(), r.cy(), r.w / 2.0, c);
+                if let Some((r, c, pulse)) = o.pulse {
+                    pulse.paint(p, r, c);
                 }
                 if let Some((r, q)) = o.ring {
                     p.stroke(r, q, 2.0, st.pal.accent);

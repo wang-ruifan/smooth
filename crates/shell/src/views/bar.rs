@@ -1021,7 +1021,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             let cfg = &st.cfg.ai;
             let status = codex_on_bar(st);
             if let Some(plan) = status {
-                f.add(16.0, |ui, r| codex::indicator(ui, r.center(16.0, 16.0)));
+                f.add(16.0, |ui, r| codex::bar_indicator(ui, r.center(16.0, 16.0)));
                 f.gap(3.0);
                 let tokens = codex::compact(st.codex.tokens);
                 if f.down {
