@@ -27,10 +27,18 @@ jobs:
           Test-Features @()
           & .\custom\test-update.ps1
       - run: rustup update stable --no-self-update && rustup default stable
+      - name: 缓存 Cargo 下载包和编译后的依赖
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # 固定 v2.9.3
+        with:
+          prefix-key: smooth-custom-v1
+          cache-bin: "false"
+          cache-targets: "true"
+          cache-workspace-crates: "false"
       - name: 测试并编译 Windows x64 定制版
         run: |
           . .\custom\update.ps1 -Custom
           Invoke-WithCargoLock {
+              if (Test-Path -LiteralPath 'target\release\smooth.exe') { throw '依赖缓存中包含旧版 Smooth 程序' }
               cargo test -j 2 --workspace --locked -- --test-threads=2
               if ($LASTEXITCODE) { throw '工作区测试失败' }
               $env:SMOOTH_CUSTOM_COMMIT = $env:GITHUB_SHA
