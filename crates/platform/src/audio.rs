@@ -638,12 +638,14 @@ const FAINT: f32 = -38.0;
 struct Dance {
     /// The loudest each band has been lately.
     top: [f32; BANDS],
+    // 跟踪各频段的平均强度，给鼓点留出高度。
+    mean: [f32; BANDS],
     out: [f32; BANDS],
     quiet: u32,
 }
 impl Default for Dance {
     fn default() -> Dance {
-        Dance { top: [FAINT; BANDS], out: [0.0; BANDS], quiet: 0 }
+        Dance { top: [FAINT; BANDS], mean: [0.0; BANDS], out: [0.0; BANDS], quiet: 0 }
     }
 }
 impl Dance {
@@ -654,12 +656,15 @@ impl Dance {
             *t = (*t - 0.1).max(db).max(FAINT);
         }
         let loudest = self.top.iter().copied().fold(FAINT, f32::max);
-        for ((o, db), t) in self.out.iter_mut().zip(db).zip(self.top) {
-            // Mostly against its own peaks, and a little against the loudest band, so that a deep voice still looks deep.
-            let top = t * 0.8 + loudest * 0.2;
+        for (((o, mean), db), t) in self.out.iter_mut().zip(&mut self.mean).zip(db).zip(self.top) {
+            // 参考最响频段的峰值，避免弱频段逐渐追平主声部。
+            let top = t * 0.6 + loudest * 0.4;
             let now = ((db - top) / SPAN + 1.0).clamp(0.0, 1.0);
-            // Up at once, down gently.
-            *o = if now > *o { *o + (now - *o) * 0.65 } else { *o * 0.7 + now * 0.3 };
+            // 压低持续音，只在强度超过近三分之一秒的均值时抬高柱子。
+            let accent = ((now - *mean) * 2.0).clamp(0.0, 1.0);
+            *mean += (now - *mean) * 0.1;
+            let target = now * (0.36 * now + 0.38 * accent);
+            *o += (target - *o) * if target > *o { 0.7 } else { 0.3 };
         }
         if self.out.iter().all(|v| *v < 0.01) {
             self.out = [0.0; BANDS];
@@ -758,6 +763,25 @@ mod tests {
         // One side of two stays half as loud, and a film on all of them is their average.
         assert_eq!((together(&[0.5, 0.0]), together(&[0.4]), together(&[0.0; 6])), (0.25, 0.4, 0.0));
         assert!((together(&[0.4; 8]) - 0.4).abs() < 1e-6);
+    }
+    #[test]
+    fn spectrum_keeps_sustained_sound_low_and_accents_each_beat() {
+        let mut d = Dance::default();
+        for _ in 0..90 {
+            d.step([-18.0; BANDS]);
+        }
+        assert!(d.out.iter().all(|v| (0.34..0.38).contains(v)));
+        for _ in 0..3 {
+            for _ in 0..14 {
+                d.step([-30.0; BANDS]);
+            }
+            let low = d.out[2];
+            let beat = d.step([-30., -30., -18., -30., -30.]).unwrap();
+            assert!(low < 0.15 && beat[1] < 0.15);
+            assert!((0.45..0.75).contains(&beat[2]));
+            let tail = d.step([-30.0; BANDS]).unwrap();
+            assert!(tail[2] > low && tail[2] < beat[2]);
+        }
     }
     #[test]
     fn silence_settles_to_exact_zero_and_goes_idle() {
