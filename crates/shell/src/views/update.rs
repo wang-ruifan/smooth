@@ -45,6 +45,10 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     (W, (PAD + HEAD + notes + trouble(st, sh) + 18.0 + FOOT + PAD - 4.0).min(ctx.h - 24.0))
 }
 
+pub(super) fn open_review() -> Act {
+    Act::Url(crate::update::source_root().join("Resolve.cmd").to_string_lossy().into_owned())
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let u = &st.update;
@@ -87,6 +91,11 @@ pub fn draw(ui: &mut Ui) {
             ui.button(foot.cut_left(w), None, label, Kind::Quiet, Act::Url(r.page.clone()));
         }
     }
+    if let Stage::Review(status) = &u.stage {
+        ui.button(foot.cut_right(92.0), None, "Codex", Kind::Normal, open_review());
+        ui.text(status, foot, 13.0, 500, c.text);
+        return;
+    }
     let part = match u.stage {
         Stage::Fetching(v) => Some((v, tr("Syncing and building"))),
         Stage::Ready => Some((1.0, tr("Starting it"))),
@@ -114,8 +123,7 @@ pub fn draw(ui: &mut Ui) {
     if newer {
         last(if matches!(u.stage, Stage::Failed(_)) { tr("Try again") } else { tr("Sync custom build") }, Kind::Primary, Act::Update);
         if matches!(&u.stage, Stage::Failed(message) if message.contains("Resolve.cmd")) {
-            let helper = crate::update::source_root().join("Resolve.cmd");
-            last("Codex", Kind::Normal, Act::Url(helper.to_string_lossy().into_owned()));
+            last("Codex", Kind::Normal, open_review());
         } else {
             last(tr("Not now"), Kind::Quiet, Act::Close);
         }

@@ -6,7 +6,9 @@ param(
     [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedCommit,
     [ValidatePattern('^[0-9a-f]{40}$')][string]$RunningCommit,
     [switch]$Rebuild,
-    [switch]$PrepareReview
+    [switch]$PrepareReview,
+    [ValidatePattern('^[0-9a-f]{32}$')][string]$ResumeRequest,
+    [int]$OwnerPid
 )
 
 $ErrorActionPreference = 'Stop'
@@ -129,7 +131,7 @@ function Enable-Toolchain {
 
 function Test-Features([string[]]$Approved) {
     $rules = Get-Content -LiteralPath "$root\custom\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($Approved.Count) {
+    if (!$Custom) {
         $next = Get-Content -LiteralPath "$work\custom\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach ($name in $Approved) {
             $old = @($rules | Where-Object { $_.feature -ceq $name })
@@ -221,7 +223,7 @@ function Build-Candidate([string]$Commit) {
     } finally { Pop-Location }
 }
 
-function Invoke-Sync {
+function Invoke-Sync([string]$Resume) {
     $base = Read-Git rev-parse HEAD
     Assert-Checkout $base
     $localVersion = Get-SourceVersion $base
@@ -250,6 +252,11 @@ function Invoke-Sync {
         }
     }
     if ([version]$version -lt [version]$localVersion) { throw "本地 $localVersion 比 $tag 新，已停止降级。" }
+    if ($Resume) {
+        if (!$merge -or !(Test-Path -LiteralPath "$work\.git")) { throw '本轮合并已结束，请重新检查更新。' }
+        $pending = Read-DesktopReview
+        if ($pending.request -cne $Resume -or !$pending.tree -or $pending.failed) { throw '本轮合并尚未完成或任务已变化。' }
+    }
     if ($PrepareReview -and !$merge) {
         Show-Step 100 "已包含 $tag，无需合并。"
         return
@@ -283,11 +290,14 @@ function Invoke-Sync {
         if ($merge) {
             $review = Get-MergeReview $fresh
             if ($PrepareReview) {
-                if ($review.thread) { Write-Host "THREAD $($review.thread)" }
+                if ($review.tree -and !$review.failed) { Write-Host "RESUME $($review.request)" }
+                elseif ($review.thread) { Write-Host "THREAD $($review.thread)" }
                 else { Write-Host "PROMPT $(Get-ReviewPrompt $review)" }
                 return
             }
-            if ($review.features -isnot [array]) { throw '请在 smooth 项目中发送预填的提示词，等 Codex 比对完成后重试。点击 Codex 或运行 Resolve.cmd 返回。' }
+            if ($Resume -and $review.request -cne $Resume) { throw '本轮任务已变化。' }
+            if ($review.failed) { throw 'Codex 比对中断，请运行 Resolve.cmd 返回对话继续处理。' }
+            if (!$review.tree) { return $review }
         }
         if (Read-Work ls-files -u) { throw '请在 Codex 桌面对话中处理冲突后重试。点击 Codex 或运行 Resolve.cmd 返回对话。' }
         if ((Read-Work diff --name-only) -or (Read-Work ls-files --others --exclude-standard)) {
@@ -358,11 +368,21 @@ function Invoke-Sync {
     }
 }
 
+# 在编译锁外等待，重新核对正式版、两个提交和暂存树后再构建。
+function Invoke-Update {
+    $pending = Invoke-WithCargoLock { Invoke-Sync -Resume $ResumeRequest }
+    if ($pending) {
+        Wait-DesktopReview $pending
+        Invoke-WithCargoLock { Invoke-Sync -Resume $pending.request }
+    }
+}
+
 if ($MyInvocation.InvocationName -eq '.') { return }
 
 $lock = $null
 try {
     if ($PrepareReview -and ($Custom -or $Check -or $Rebuild)) { throw '准备比对仅适用于官方更新。' }
+    if ($ResumeRequest -and ($PrepareReview -or $Custom -or $Check -or $Rebuild)) { throw '恢复任务仅适用于官方更新。' }
     if (($Custom -and $ExpectedTag) -or (!$Custom -and ($ExpectedCommit -or $RunningCommit)) -or ([bool]$ExpectedCommit -ne [bool]$RunningCommit)) {
         throw '请分别指定正式版标签或定制版提交。'
     }
@@ -378,7 +398,7 @@ try {
     try { $lock = [IO.File]::Open("$sync\update.lock", 'OpenOrCreate', 'ReadWrite', 'None') }
     catch { throw '无法锁定更新目录，请确认没有其他更新任务。' }
     Set-Content -LiteralPath $log -Value (Get-Date -Format s) -Encoding UTF8
-    Invoke-WithCargoLock { Invoke-Sync }
+    Invoke-Update
 } catch {
     $message = $_.Exception.Message
     if ($lock) { Add-Content -LiteralPath $log -Value "$message $($_.ScriptStackTrace)" -Encoding UTF8 }
@@ -387,3 +407,4 @@ try {
 } finally {
     if ($lock) { $lock.Dispose() }
 }
+exit 0

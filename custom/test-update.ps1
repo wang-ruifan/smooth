@@ -64,7 +64,7 @@ function Open-ReviewLink([string]$Url) {
     $calls.link = $Url
 }
 
-function Send-TestReview([string]$Report) {
+function Send-TestReview([string]$Report, [string]$Ask) {
     $base = Read-Work rev-parse HEAD
     $target = Read-Work rev-parse MERGE_HEAD
     $id = (Read-DesktopReview).request
@@ -75,7 +75,25 @@ function Send-TestReview([string]$Report) {
     Assert-Stopped { Set-DesktopReview $id ([guid]::NewGuid().ToString()) $Report } '本轮更新'
     Assert-Stopped { Set-DesktopReview $id $thread '未知功能' } '未登记'
     if ($null -ne (Read-DesktopReview).features) { throw '未完成比对就放行了更新。' }
-    Set-DesktopReview $id $thread $Report
+    Assert-Stopped { Set-DesktopReview $id $thread -Finish } '请先登记'
+    Set-DesktopReview $id $thread $Report $Ask
+}
+
+# 调用真实的对话入口，核对桌面任务和应用内任务的接续方式。
+function Complete-TestReview([string]$Choices) {
+    $base = Read-Work rev-parse HEAD
+    $target = Read-Work rev-parse MERGE_HEAD
+    $review = Read-DesktopReview
+    $saved = $env:CODEX_THREAD_ID
+    try {
+        $env:CODEX_THREAD_ID = $review.thread
+        $params = @{ Request = $review.request; Finish = $true }
+        if ($Choices) { $params.Choices = $Choices }
+        $reply = & "$root\custom\resolve.ps1" @params
+        if ($review.desktop) {
+            if ($reply -cne "RESUMED $($review.request)") { throw '桌面对话未恢复对应任务。' }
+        } elseif ($reply) { throw '应用等待期间重复启动了更新。' }
+    } finally { $env:CODEX_THREAD_ID = $saved }
 }
 
 function Test-CustomUpdate {
@@ -96,7 +114,9 @@ function Test-CustomUpdate {
     Set-Content "$remote\Cargo.toml" @('[workspace.package]', 'version = "1.0.0"') -Encoding ascii
     [IO.Directory]::CreateDirectory("$remote\custom") | Out-Null
     Set-Content "$remote\custom\checks.json" '[]' -Encoding ascii
-    Invoke-RemoteGit add .gitignore Cargo.toml custom/checks.json | Out-Null
+    Copy-Item -LiteralPath "$PSScriptRoot\resolve.ps1","$PSScriptRoot\review.ps1" -Destination "$remote\custom"
+    Set-Content "$remote\custom\update.ps1" 'param($ResumeRequest) Write-Output "RESUMED $ResumeRequest"' -Encoding ascii
+    Invoke-RemoteGit add .gitignore Cargo.toml custom/checks.json custom/resolve.ps1 custom/review.ps1 custom/update.ps1 | Out-Null
     Invoke-RemoteGit commit -m base | Out-Null
     $RunningCommit = Invoke-RemoteGit rev-parse HEAD
     Read-Git init -b custom | Out-Null
@@ -150,7 +170,9 @@ function Test-CustomUpdate {
     if ($calls.opens -or !(Test-Path "$sync\codex.md")) { throw '从 Codex 同步时应直接返回任务。' }
     Send-TestReview '无重叠'
     Invoke-Sync
+    Complete-TestReview
     $PrepareReview = $false
+    Assert-Stopped { Invoke-Sync -Resume ('0' * 32) } '任务已变化'
     Assert-Stopped { Invoke-Sync } '模拟构建失败'
     if ((Read-Git rev-parse HEAD) -ne $localHead -or (Read-Work rev-parse MERGE_HEAD) -ne (Invoke-RemoteGit rev-parse HEAD)) { throw '未保留正式版合并状态。' }
     Assert-Stopped { $Custom = $true; Invoke-Sync } '请先完成隔离目录中的正式版更新'
@@ -181,47 +203,48 @@ function Test-OfficialReview {
     Invoke-RemoteGit tag $releaseTag | Out-Null
     $target = Invoke-RemoteGit rev-parse HEAD
 
-    # 验证跨文件功能重叠也会阻止快进。
-    Assert-Stopped { Invoke-Sync } '预填'
-    Assert-Stopped { Invoke-Sync } '预填'
+    # 验证跨文件重叠只询问新取舍。
+    $pending = Invoke-Sync
+    if (!$pending.request -or $pending.desktop) { throw '应用同步未进入等待状态。' }
     $link = [Uri]::UnescapeDataString($calls.link)
     if (!$link.StartsWith("codex://new?path=$root&prompt=") -or !$link.Contains('out/sync/codex.md') -or !$link.Contains('visualize:visualize') -or
         !$link.Contains((Read-DesktopReview).request)) { throw '未使用主项目路径和本轮提示词。' }
-    Send-TestReview '任务栏网速、通知'
+    Assert-Stopped { Set-DesktopReview $pending.request ([guid]::NewGuid().ToString()) '通知' '任务栏网速' } '未登记'
+    Send-TestReview '任务栏网速、通知' '任务栏网速'
     $record = Read-DesktopReview
+    Set-DesktopReview $record.request $record.thread -Failed
+    Assert-Stopped { Wait-DesktopReview $pending } 'Codex 处理失败'
+    $PrepareReview = $true
+    $retry = Get-MergeReview $false
+    if (!$retry.desktop -or $retry.failed -or $retry.thread -cne $record.thread) { throw '比对中断后未复用原对话。' }
+    $PrepareReview = $false
+    if ((Get-MergeReview $false).desktop) { throw '切回应用后仍会启动桌面更新脚本。' }
     Assert-Stopped { Set-DesktopReview $record.request $record.thread '无重叠' } '不同的比对结果'
-    Assert-Stopped { Invoke-Sync } '选择每项功能'
+    Assert-Stopped { Set-DesktopReview $record.request $record.thread '任务栏网速、通知' '无取舍' } '不同的比对结果'
+    Assert-Stopped { Complete-TestReview } '选择与本次合并不符'
+    Assert-Stopped { Complete-TestReview '通知=B' } '确认「任务栏网速」'
+    Assert-Stopped { Complete-TestReview '任务栏网速=D' } '确认「任务栏网速」'
+    Assert-Stopped { Complete-TestReview '任务栏网速=B、通知=C' } '选择与本次合并不符'
+    if ((Invoke-Sync).request -cne $pending.request -or (Read-DesktopReview).tree) { throw '未选齐就结束了等待。' }
     $task = Get-Content "$sync\codex.md" -Raw -Encoding UTF8
     if ($calls.opens -ne 1 -or (Read-Git rev-parse HEAD) -ne $base -or (Read-Work ls-files -u) -or
         !$task.Contains('viz-carousel') -or !$task.Contains('场景按钮') -or !$task.Contains('最终回复中嵌入交互预览') -or
-        !$task.Contains('Codex 对话内用原生预览') -or !$task.Contains('A 保留定制、B 使用官方、C 两者融合')) {
+        !$task.Contains('Codex 对话内用原生预览') -or !$task.Contains('A 保留定制、B 使用官方、C 两者融合') -or
+        !$task.Contains('只为 -Ask 中的功能') -or !$task.Contains('沿用已确认的具体行为') -or !$task.Contains('-Finish')) {
         throw '功能比对、对话复用或预览提示词有误。'
     }
-    [IO.Directory]::CreateDirectory("$work\out") | Out-Null
-    $answer = @{ base = $base; target = $target; tree = (Read-Work write-tree); choices = @(
-        @{ feature = '任务栏网速'; choice = 'B' }
-        @{ feature = '通知'; choice = 'A' }
-    ) }
-    function Save-Answer { $answer | ConvertTo-Json -Depth 4 | Set-Content "$work\out\choices.json" -Encoding UTF8 }
-    $review = Get-Content "$sync\review.json" -Encoding UTF8 -Raw | ConvertFrom-Json
-    $answer.choices[0].choice = 'C'
-    Save-Answer
-    if ((Get-ApprovedFeatures $review $answer.tree) -cne '任务栏网速') { throw '融合选择未生效。' }
-    $answer.choices[0].choice = 'B'
-    $answer.choices[1].choice = 'D'
-    Save-Answer
-    Assert-Stopped { Invoke-Sync } '确认「通知」'
-    $answer.choices[1].choice = 'A'
-    Save-Answer
+    Complete-TestReview '任务栏网速=C'
+    $review = Read-DesktopReview
+    if ((Get-ApprovedFeatures $review $review.tree) -cne '任务栏网速') { throw '融合选择未生效。' }
     $rules[0].file = 'new.txt'
     $rules[0].contains = 'official'
     $rules | ConvertTo-Json | Set-Content "$work\custom\checks.json" -Encoding UTF8
     Read-Work add custom/checks.json | Out-Null
     Assert-Stopped { Invoke-Sync } '选择与本次合并不符'
     Assert-Stopped { Test-Features @('通知') } '原保护规则'
-    $answer.tree = Read-Work write-tree
-    Save-Answer
-    Invoke-Sync
+    Assert-Stopped { Test-Features @() } '原保护规则'
+    Complete-TestReview '任务栏网速=B'
+    Invoke-Sync -Resume $pending.request
     if ((Read-Git rev-parse 'HEAD^2') -ne $target -or $calls.opens -ne 1) { throw '选用官方方案后未完成合并。' }
 
     # 验证解决 Git 冲突后仍需确认同功能的方案。
@@ -231,18 +254,14 @@ function Test-OfficialReview {
     Invoke-RemoteGit add Cargo.toml local.txt | Out-Null
     Invoke-RemoteGit commit -m conflict | Out-Null
     Invoke-RemoteGit tag $releaseTag | Out-Null
-    Assert-Stopped { Invoke-Sync } '预填'
-    Send-TestReview '通知'
-    Assert-Stopped { Invoke-Sync } 'Resolve.cmd'
+    $pending = Invoke-Sync
+    Send-TestReview '通知' '通知'
     if ($calls.opens -ne 2 -or !(Read-Work ls-files -u) -or
         !(Get-Content "$sync\codex.md" -Encoding UTF8 -Raw).Contains('local.txt')) { throw '未保留冲突或重复创建对话。' }
     Set-Content "$work\local.txt" 'resolved' -Encoding ascii
     Read-Work add local.txt | Out-Null
-    Assert-Stopped { Invoke-Sync } '选择每项功能'
-    [IO.Directory]::CreateDirectory("$work\out") | Out-Null
-    $answer = @{ base = (Read-Work rev-parse HEAD); target = (Read-Work rev-parse MERGE_HEAD); tree = (Read-Work write-tree)
-        choices = @(@{ feature = '通知'; choice = 'A' }) }
-    Save-Answer
+    Assert-Stopped { Complete-TestReview } '选择与本次合并不符'
+    Complete-TestReview '通知=A'
     Invoke-Sync
     if ((Get-Content "$root\local.txt") -ne 'resolved' -or (Test-Path $work)) { throw '解决冲突后未恢复更新。' }
 
@@ -252,13 +271,45 @@ function Test-OfficialReview {
     Set-Content "$remote\local.txt" 'next' -Encoding ascii
     Invoke-RemoteGit commit -am next | Out-Null
     Invoke-RemoteGit tag $releaseTag | Out-Null
-    Assert-Stopped { Invoke-Sync } '预填'
-    Send-TestReview '无重叠'
-    Assert-Stopped { Invoke-Sync } 'Resolve.cmd'
-    Set-Content "$work\local.txt" 'resolved again' -Encoding ascii
-    Read-Work add local.txt | Out-Null
-    Invoke-Sync
+    Test-AutomaticReview '无重叠'
     if ($calls.opens -ne 3 -or (Test-Path $work)) { throw '代码冲突处理失败。' }
+
+    $ExpectedTag = $releaseTag = 'v1.5.0'
+    Set-Content "$remote\Cargo.toml" 'version = "1.5.0"' -Encoding ascii
+    Invoke-RemoteGit commit -am compatible | Out-Null
+    Invoke-RemoteGit tag $releaseTag | Out-Null
+    Test-AutomaticReview '任务栏网速、通知'
+    if ($calls.opens -ne 4 -or (Read-Git rev-parse 'HEAD^2') -ne (Invoke-RemoteGit rev-parse HEAD)) { throw '兼容更新没有自动合并。' }
+}
+
+# 模拟用户发送预填消息，验证一次启动就能等到合并完成。
+function Test-AutomaticReview([string]$Report) {
+    $calls.polls = 0
+    function Start-Sleep {
+        $calls.polls++
+        switch ($calls.polls) {
+            1 {
+                Set-DesktopReview $Pending.request ([guid]::NewGuid().ToString())
+            }
+            2 {
+                $thread = (Read-DesktopReview).thread
+                Set-DesktopReview $Pending.request $thread $Report '无取舍'
+                if (Read-Work ls-files -u) {
+                    Set-Content "$work\local.txt" 'resolved again' -Encoding ascii
+                    Read-Work add local.txt | Out-Null
+                }
+            }
+            3 {
+                Assert-Stopped { Complete-TestReview '通知=C' } '选择与本次合并不符'
+                Complete-TestReview
+            }
+            default { throw '完成后仍在等待。' }
+        }
+    }
+    $output = @(Invoke-Update 6>&1 | ForEach-Object { "$_" })
+    if ($calls.polls -ne 3 -or $output -cnotcontains 'REVIEW 请在 Codex 发送预填消息' -or
+        $output -cnotcontains 'REVIEW Codex 正在比对更新' -or $output -cnotcontains 'REVIEW Codex 正在合并更新' -or
+        !($output -cmatch '^READY ')) { throw '自动合并的进度或结果不符。' }
 }
 
 Invoke-WithCargoLock {

@@ -16,10 +16,10 @@
 - 从「设置 → 关于」或 `Update.cmd` 调用 `custom/update.ps1`，只同步 `upstream`（`fursonek/smooth`）的正式 Release。保留原有备份、隔离合并、功能检查、测试、编译和启动回退流程。
 - 用户在 Codex 中说「同步 Smooth」时，按用户要求在已有的 smooth 项目自动新建比对对话并发送提示词。先执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\custom\update.ps1 -PrepareReview`。已包含目标或准备失败时直接报告结果。仅检查版本时使用 `-Check`。
 - 收到 `PROMPT` 时，通过 `mcp__codex_app__list_projects` 按主仓库绝对路径匹配已有本地项目，调用 `mcp__codex_app__create_thread`，target 使用该项目的 projectId 和 local 环境，prompt 使用 PROMPT 后的全文。收到 `THREAD` 时复用该对话。禁止启动 Codex CLI 或把隔离目录添加为桌面项目。
-- 核对新对话目录和 `out/sync/review.json` 登记结果。有冲突或功能重叠时用 `mcp__codex_app__navigate_to_codex_page` 打开该对话，等用户选择。若比对通过且无冲突，继续执行同一脚本的常规更新流程。比对失败保留现场并说明原因。
-- 处理 `out/sync/work` 中的官方更新时，先阅读 `out/sync/codex.md`。首轮只读比对官方增量和已登记功能，包括 Git 自动合并成功的改动。
-- 有功能重叠时，使用 `visualize:visualize` 在对话中嵌入交互预览。每项用 `viz-carousel` 左右切换保留定制、使用官方、两者融合，并可切换状态。界面还原控件和布局，行为提供可操作的模拟。等用户逐项明确选择，禁止仅给文字表格或选择题。
-- 收到选择后，只在隔离工作树处理并暂存已解决的文件，按任务要求记录选择，保留合并状态。此场景不执行日常自动提交和推送，由更新脚本重试验证后完成。
+- 发起对话后，核对项目目录、任务号和 `out/sync/review.json`，跟踪比对结果。仅在 `ask` 有待选项时用 `mcp__codex_app__navigate_to_codex_page` 打开该对话。验证由比对对话执行 `-Finish` 后自动接续，不要重复启动。上轮验证中断后收到 `RESUME 任务号` 时，执行同一更新脚本的 `-ResumeRequest 任务号`。
+- 比对对话先读 `out/sync/codex.md` 并登记。只读检查官方增量和已登记功能，包含 Git 自动合并成功的改动。用 `-Report` 登记全部重叠，用 `-Ask` 单列新取舍。纯代码冲突自动解决，兼容的修复、优化和新增功能自动融合。按 `CUSTOM.md`、行为测试和现有代码沿用已确认的操作和默认值。
+- 只有必须牺牲功能或改变使用习惯、现有偏好又无法决定时才询问。仅为这些新取舍使用 `visualize:visualize` 在对话内嵌入预览，用 `viz-carousel` 左右切换保留定制、使用官方、两者融合及不同场景，模拟实际控件和行为。等用户明确选择，禁止仅给文字表格或选择题。无新取舍时直接在本轮继续。
+- 只在隔离工作树处理并逐文件暂存，保留合并状态。将新确认的操作和预期结果写回功能表并补充行为测试。处理完成后按任务说明执行 `custom/resolve.ps1 -Request 任务号 -Finish`，有新取舍才附加 `-Choices`。比对或处理失败用 `-Failed` 通知更新程序并保留现场。此场景不执行日常自动提交和推送，由更新脚本完成验证、合并和推送。
 
 ## 编译与测试
 

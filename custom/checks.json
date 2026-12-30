@@ -86,5 +86,10 @@
   { "feature": "官方更新冲突处理", "file": "custom/review.ps1", "contains": "Codex 对话内用原生预览逐项展示 A 保留定制、B 使用官方、C 两者融合" },
   { "feature": "官方更新冲突处理", "file": "custom/review.ps1", "contains": "visualize:visualize" },
   { "feature": "官方更新冲突处理", "file": "custom/review.ps1", "contains": "viz-carousel 左右切换三种方案" },
-  { "feature": "官方更新冲突处理", "file": "custom/test-update.ps1", "contains": "Test-OfficialReview" }
+  { "feature": "官方更新冲突处理", "file": "custom/test-update.ps1", "contains": "Test-OfficialReview" },
+  { "feature": "官方更新冲突处理", "file": "custom/test-update.ps1", "contains": "function Test-AutomaticReview" },
+  { "feature": "官方更新冲突处理", "file": "custom/review.ps1", "contains": "只为 -Ask 中的功能" },
+  { "feature": "官方更新冲突处理", "file": "custom/update.ps1", "contains": "Wait-DesktopReview $pending" },
+  { "feature": "官方更新冲突处理", "file": "custom/resolve.ps1", "contains": "-ResumeRequest $Request" },
+  { "feature": "官方更新冲突处理", "file": "crates/shell/src/update/custom.rs", "contains": "review_keeps_the_update_busy_until_validation_resumes" }
 ]

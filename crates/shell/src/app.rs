@@ -2030,6 +2030,12 @@ impl App {
                     self.sync_custom(commit);
                 }
             }
+            Msg::Review(status) => {
+                if st.update.busy() {
+                    st.update.stage = Stage::Review(status);
+                    self.dirty |= topic::UPDATE;
+                }
+            }
             Msg::Fetched(v) => {
                 if st.update.busy() {
                     st.update.stage = Stage::Fetching(v);

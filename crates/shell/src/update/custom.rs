@@ -87,7 +87,8 @@ pub struct Candidate {
 }
 
 pub fn build(link: &Link, version: Version) -> Result<Candidate, String> {
-    run(link, updater().args(["-ExpectedTag", &format!("v{version}")]), Some(version), None)
+    let pid = std::process::id().to_string();
+    run(link, updater().args(["-ExpectedTag", &format!("v{version}"), "-OwnerPid", &pid]), Some(version), None)
 }
 
 pub fn build_commit(link: &Link, commit: &str) -> Result<Candidate, String> {
@@ -104,14 +105,22 @@ fn candidate_id(line: &str, version: Option<Version>, commit: Option<&str>) -> O
     (valid_commit(id) && v >= Version::own() && version.is_none_or(|expected| v == expected) && commit.is_none_or(|expected| id == expected)).then(|| (v, id.into()))
 }
 
+fn progress(line: &str) -> Option<Msg> {
+    if let Some(status) = line.strip_prefix("REVIEW ") {
+        return Some(Msg::Review(status.into()));
+    }
+    let p = line.strip_prefix("PROGRESS ")?.parse::<u8>().ok()?;
+    Some(Msg::Fetched(f32::from(p.min(99)) / 100.0))
+}
+
 fn run(link: &Link, command: &mut Command, version: Option<Version>, commit: Option<&str>) -> Result<Candidate, String> {
     let mut child = command.spawn().map_err(|e| format!("无法启动定制更新脚本。{e}"))?;
     let mut error = String::from("更新失败，请查看 out/sync/update.log");
     let mut digest = String::new();
     let mut candidate = None;
     for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
-        if let Some(p) = line.strip_prefix("PROGRESS ").and_then(|s| s.parse::<u8>().ok()) {
-            link.send(Msg::Fetched(f32::from(p.min(99)) / 100.0));
+        if let Some(msg) = progress(&line) {
+            link.send(msg);
         } else if let Some(e) = line.strip_prefix("ERROR ") {
             error = e.chars().take(150).collect();
         } else if let Some(info) = line.strip_prefix("CANDIDATE ") {
@@ -134,6 +143,17 @@ fn run(link: &Link, command: &mut Command, version: Option<Version>, commit: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_keeps_the_update_busy_until_validation_resumes() {
+        use crate::state::{Stage, Update};
+        let Some(Msg::Review(status)) = progress("REVIEW 等待选择") else { panic!() };
+        assert_eq!(status, "等待选择");
+        let update = Update { stage: Stage::Review(status), ..Update::default() };
+        assert!(update.busy());
+        assert!(matches!(progress("PROGRESS 35"), Some(Msg::Fetched(v)) if v == 0.35));
+        assert!(progress("ERROR 比对失败").is_none());
+    }
 
     #[test]
     fn custom_updater_uses_the_primary_checkout() {

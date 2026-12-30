@@ -118,6 +118,7 @@ pub enum Msg {
     MoreLimits,
     Release(crate::update::Answer),
     CustomHead(Option<String>),
+    Review(String),
     /// How much of the new version is here, 0–1.
     Fetched(f32),
     /// It is in place, or what went wrong.

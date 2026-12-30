@@ -1385,6 +1385,7 @@ fn about(l: &mut List) {
     }
     let last = || u.looked.map_or(String::new(), |t| tr("looked at {}").replace("{}", &st.clock(minutes(t))));
     match (&u.stage, u.newer()) {
+        (Stage::Review(status), _) => l.button(&title, status, "Codex", super::update::open_review()),
         (Stage::Fetching(_) | Stage::Ready, _) => drop(l.row(&title, tr("Syncing and building"), 0.0)),
         (_, Some(r)) => l.button(&title, &tr("Smooth {} is here").replace("{}", &r.version.to_string()), tr("See what is new"), Act::Open(What::Update)),
         (Stage::Looking, _) => drop(l.row(&title, tr("Looking for a new version…"), 0.0)),
