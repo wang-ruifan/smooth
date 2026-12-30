@@ -1,4 +1,4 @@
-//! 按系统媒体会话匹配网易云的本地歌曲和同步歌词。
+//! 按系统媒体会话匹配网易云的本地歌曲、封面和同步歌词。
 use crate::lyrics::{self, Song};
 use serde_json::Value;
 
@@ -11,11 +11,28 @@ pub struct Recording {
     pub duration: f64,
 }
 
+pub struct LocalTrack {
+    pub recording: Recording,
+    pub cover: Option<String>,
+}
+
 fn number(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
 
-impl Recording {
+/// 只向网易云图片服务器请求专辑缩略图。
+fn thumbnail(url: &str) -> Option<String> {
+    let (host, path) = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?.split_once('/')?;
+    let n = host.strip_suffix(".music.126.net")?.strip_prefix('p')?;
+    let path = path.split('?').next()?;
+    if n.is_empty() || !n.bytes().all(|v| v.is_ascii_digit()) || !path.ends_with(".jpg")
+        || !path.bytes().all(|c| c.is_ascii_alphanumeric() || b"=_-/+.".contains(&c)) || path.contains("..") {
+        return None;
+    }
+    Some(format!("https://{host}/{path}?param=400y400"))
+}
+
+impl LocalTrack {
     /// 核对歌名、歌手、专辑和时长，避免同名歌曲串词。
     pub fn read(json: &str, title: &str, artist: &str, album: &str, duration: f64, started_ms: i64) -> Option<Self> {
         let v: Value = serde_json::from_str(json).ok()?;
@@ -27,7 +44,7 @@ impl Recording {
         let queue: Value = serde_json::from_str(json).ok()?;
         let mut matches = queue["list"].as_array()?.iter().filter_map(|row| Self::from_track(&row["track"], title, artist, album, duration, 0));
         let first = matches.next()?;
-        matches.all(|r| r.id == first.id).then_some(first)
+        matches.all(|r| r.recording.id == first.recording.id).then_some(first)
     }
 
     fn from_track(v: &Value, title: &str, artist: &str, album: &str, duration: f64, started_ms: i64) -> Option<Self> {
@@ -54,9 +71,12 @@ impl Recording {
         if id == 0 || artist.trim().is_empty() || !rest.is_empty() || !(0.1..=86400.0).contains(&length) || (duration - length).abs() > 3.0 {
             return None;
         }
-        Some(Self { id, started_ms, duration: length })
+        let recording = Recording { id, started_ms, duration: length };
+        Some(Self { recording, cover: v["album"]["picUrl"].as_str().and_then(thumbnail) })
     }
+}
 
+impl Recording {
     pub fn lyrics(&self, json: &str) -> Option<Song> {
         let v: Value = serde_json::from_str(json).ok()?;
         if v["code"] != 200 || v["nolyric"] == true || v["noLyric"] == true {
@@ -79,24 +99,41 @@ mod tests {
     #[test]
     fn matches_current_title_artist_and_recording() {
         for artist in ["甲 / 乙", "甲/乙", "甲, 乙", "甲"] {
-            let r = Recording::read(TRACK, "A - B", artist, "", 208.0, 123).unwrap();
+            let r = LocalTrack::read(TRACK, "A - B", artist, "", 208.0, 123).unwrap().recording;
             assert_eq!((r.id, r.duration, r.started_ms), (1234, 208.123, 123));
         }
         for artist in ["", "乙", "甲某", "甲 / 丙"] {
-            assert!(Recording::read(TRACK, "A - B", artist, "", 208.0, 0).is_none());
+            assert!(LocalTrack::read(TRACK, "A - B", artist, "", 208.0, 0).is_none());
         }
         for duration in [0.0, 150.0, f64::NAN] {
-            assert!(Recording::read(TRACK, "A - B", "甲", "", duration, 0).is_none());
+            assert!(LocalTrack::read(TRACK, "A - B", "甲", "", duration, 0).is_none());
         }
-        assert!(Recording::read(TRACK, "C", "甲", "", 208.0, 0).is_none());
-        assert!(Recording::read("{", "A - B", "甲", "", 208.0, 0).is_none());
+        assert!(LocalTrack::read(TRACK, "C", "甲", "", 208.0, 0).is_none());
+        assert!(LocalTrack::read("{", "A - B", "甲", "", 208.0, 0).is_none());
+    }
+
+    #[test]
+    fn netease_cover_uses_only_the_matched_album_and_image_host() {
+        let with = |url| TRACK.replace(r#""单曲""#, &format!(r#""单曲","picUrl":"{url}""#));
+        let json = with("http://p3.music.126.net/Ab_d-==/1234.jpg?param=20y20");
+        let read = |s: &str| LocalTrack::read(s, "A - B", "甲", "单曲", 208.0, 100).unwrap();
+        let expected = Some("https://p3.music.126.net/Ab_d-==/1234.jpg?param=400y400");
+        assert_eq!(read(&json).cover.as_deref(), expected);
+        let queue = format!(r#"{{"list":[{{"track":{json}}}]}}"#);
+        assert_eq!(LocalTrack::queued(&queue, "A - B", "甲", "单曲", 208.0).unwrap().cover.as_deref(), expected);
+        assert!(LocalTrack::queued(&queue, "A - B", "甲", "专辑", 208.0).is_none());
+        for url in ["https://p3.music.126.net@other.dev/x.jpg", "https://p1.music.126.net/../x.jpg", "https://p1.music.126.net/x.mp3"] {
+            let track = read(&with(url));
+            assert!(track.cover.is_none());
+            assert_eq!(track.recording.id, 1234);
+        }
     }
 
     #[test]
     fn queue_rejects_ambiguous_recordings() {
         let row = format!(r#"{{"track":{TRACK}}}"#);
-        let lookup = |s: &str| Recording::queued(s, "A - B", "甲", "", 208.0);
-        assert_eq!(lookup(&format!(r#"{{"list":[{row}]}}"#)).unwrap().id, 1234);
+        let lookup = |s: &str| LocalTrack::queued(s, "A - B", "甲", "", 208.0);
+        assert_eq!(lookup(&format!(r#"{{"list":[{row}]}}"#)).unwrap().recording.id, 1234);
         let another = row.replace("1234", "2345");
         assert!(lookup(&format!(r#"{{"list":[{row},{another}]}}"#)).is_none());
     }
@@ -106,13 +143,13 @@ mod tests {
         let a = TRACK;
         let b = a.replace("单曲", "专辑").replace("1234", "5678");
         let q = format!(r#"{{"list":[{{"track":{a}}},{{"track":{b}}}]}}"#);
-        assert_eq!(Recording::queued(&q, "A - B", "甲 / 乙", "专辑", 208.0).unwrap().id, 5678);
-        assert!(Recording::read(&a, "A - B", "甲", "专辑", 208.0, 0).is_none());
+        assert_eq!(LocalTrack::queued(&q, "A - B", "甲 / 乙", "专辑", 208.0).unwrap().recording.id, 5678);
+        assert!(LocalTrack::read(&a, "A - B", "甲", "专辑", 208.0, 0).is_none());
     }
 
     #[test]
     fn reads_only_timed_lyrics_for_the_recording() {
-        let r = Recording::read(TRACK, "A - B", "甲", "", 208.0, 0).unwrap();
+        let r = LocalTrack::read(TRACK, "A - B", "甲", "", 208.0, 0).unwrap().recording;
         let song = r.lyrics(r#"{"code":200,"lrc":{"lyric":"[00:01]甲\n[00:05.50]乙"}}"#).unwrap();
         assert_eq!(lyrics::line_at(&song.lines, 5.51), Some(1));
         assert_eq!(song.duration, r.duration);

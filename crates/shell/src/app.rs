@@ -499,7 +499,7 @@ impl App {
         st.claude_ready = crate::install::claude_ready();
         st.autostart = crate::install::autostart();
         st.installed = crate::install::installed();
-        media::configure(&st.cfg.pill.quiet, st.cfg.pill.music && st.cfg.pill.lyrics && !run.hands_off);
+        media::configure(&st.cfg.pill.quiet, st.cfg.pill.music && !run.hands_off, st.cfg.pill.lyrics);
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             homepod: if st.cfg.quick.homepod && !run.trial && !run.hands_off { os::homepod::Service::start(link.post(Msg::HomePod)) } else { None },
@@ -3866,7 +3866,7 @@ impl App {
             self.drop_shot();
         }
         if was.pill.quiet != now.pill.quiet || was.pill.music != now.pill.music || was.pill.lyrics != now.pill.lyrics {
-            media::configure(&now.pill.quiet, now.pill.music && now.pill.lyrics && !self.run.hands_off);
+            media::configure(&now.pill.quiet, now.pill.music && !self.run.hands_off, now.pill.lyrics);
             let _ = self.to.media.send(media::Cmd::Sessions);
         }
         if was.alerts.downloads != now.alerts.downloads {

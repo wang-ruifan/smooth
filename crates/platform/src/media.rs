@@ -237,10 +237,10 @@ fn cover(r: &IRandomAccessStreamReference) -> Option<Pixels> {
     }
 }
 
-static PREFERENCES: Mutex<(Vec<String>, bool)> = Mutex::new((vec![], false));
-/// 设置降低优先级的播放器和歌词开关。
-pub fn configure(quiet: &[String], lyrics: bool) {
-    *PREFERENCES.lock().unwrap() = (quiet.to_vec(), lyrics);
+static PREFERENCES: Mutex<(Vec<String>, bool, bool)> = Mutex::new((vec![], false, false));
+/// 设置降低优先级的播放器、音乐和歌词开关。
+pub fn configure(quiet: &[String], music: bool, lyrics: bool) {
+    *PREFERENCES.lock().unwrap() = (quiet.to_vec(), music, lyrics);
 }
 /// Whose music to follow. Windows says who is `current`; if that is a quiet one, whoever plays comes first, or the one `before`.
 fn follow<'a>(current: &'a str, before: &'a str, players: &'a [Player], quiet: &[String]) -> &'a str {
@@ -343,6 +343,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
         let mut song = (String::new(), String::new(), None);
         // Has a missing cover been asked for a second time?
         let mut again = false;
+        let mut fallback = netease::Cover::default();
         let mut last: Option<Track> = None;
         let (mut news, mut wish) = (News { sessions: true, ..Default::default() }, None);
         let mut transports = Vec::new();
@@ -384,7 +385,7 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
             };
             let turn = other.is_some();
             picked = other.or(picked);
-            let (quiet, lyrics) = PREFERENCES.lock().unwrap().clone();
+            let (quiet, music, lyrics) = PREFERENCES.lock().unwrap().clone();
             if news.sessions || turn || watch.is_none() || news.players && !quiet.is_empty() {
                 let of = |app: &str| all.iter().find(|s| name(s) == app).cloned();
                 let before = watch.as_ref().map(|w| name(&w.session)).unwrap_or_default();
@@ -438,8 +439,11 @@ pub fn start(post: Post<Option<Track>>, post_players: Post<Vec<Player>>) -> Send
                 song = Default::default();
             }
             let mut now = watch.as_ref().and_then(|w| read(&w.session, &song, &all).ok()).filter(|t| !t.title.is_empty());
-            if let Some(t) = now.as_mut().filter(|t| lyrics && !quiet.contains(&t.app)) {
-                netease::attach(t, last.as_ref().filter(|_| !album_changed), news.song || news.sessions, |t| netease::lookup(t, &album));
+            if let Some(t) = now.as_mut().filter(|t| netease::needed(t, &quiet, music, lyrics)) {
+                netease::attach(t, last.as_ref().filter(|_| !album_changed), news.song || news.sessions, &mut fallback, |t| netease::lookup(t, &album));
+                fallback.fill(t, |url| netease::fetch_cover(url, own.clone()));
+            } else {
+                fallback = netease::Cover::default();
             }
             if now != last {
                 last = now.clone();
