@@ -196,6 +196,14 @@ fn root_of(mut pid: u32, tree: &Parents) -> u32 {
     pid
 }
 
+fn session_route(pid: u32, exe: &str, tree: &Parents, cfg: &Settings) -> Option<(u32, Route)> {
+    // 排除自身的回环会话，避免再次压低所有投放应用的音量。
+    if pid == 0 || pid == std::process::id() || exe.is_empty() {
+        return None;
+    }
+    Some((root_of(pid, tree), cfg.route(exe)))
+}
+
 fn owner(pid: u32, tree: &Parents, plans: &BTreeMap<u32, Route>) -> u32 {
     let mut target = pid;
     let mut ancestor = pid;
@@ -244,12 +252,11 @@ impl Recorder {
         let mut active = Vec::new();
         let mut plans = BTreeMap::new();
         for (c, v, exe) in audio::controls(&self.device)? {
-            let pid = unsafe { c.GetProcessId()? };
-            if pid == 0 || exe.is_empty() || unsafe { c.GetState()? } != AudioSessionStateActive {
+            if unsafe { c.GetState()? } != AudioSessionStateActive {
                 continue;
             }
-            let root = root_of(pid, &tree);
-            let route = cfg.route(&exe);
+            let pid = unsafe { c.GetProcessId()? };
+            let Some((root, route)) = session_route(pid, &exe, &tree, cfg) else { continue };
             plans.insert(root, route);
             active.push((root, local::session_id(&c)?, v));
         }
@@ -399,6 +406,19 @@ impl Drop for Capture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_edge_keeps_netease_on_homepods_without_attenuating_the_recorder() {
+        let mut cfg = super::super::model::tests::pair();
+        cfg.apps.insert("msedge.exe".into(), Route::Computer);
+        let recorder = std::process::id();
+        let tree = HashMap::from([(1, (0, vec![1])), (2, (1, vec![1])), (3, (0, vec![2]))]);
+        let sessions = [(2, "msedge.exe"), (3, "cloudmusic.exe"), (recorder, "smooth.exe")];
+        let plans: BTreeMap<_, _> = sessions.iter().filter_map(|&(pid, exe)| session_route(pid, exe, &tree, &cfg)).collect();
+        assert!(!plans.contains_key(&recorder));
+        assert!(cfg.destinations(&plans[&1]).is_empty());
+        assert_eq!(cfg.destinations(&plans[&3]), cfg.selected);
+    }
 
     #[test]
     fn skip_duplicate_process_trees() {

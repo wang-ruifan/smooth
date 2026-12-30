@@ -2,6 +2,7 @@
   { "feature": "多音箱", "file": "crates/platform/src/homepod/model.rs", "contains": "import_pair_as_one_room_with_two_independent_speakers" },
   { "feature": "HomePod 投放", "file": "crates/platform/src/homepod/transport.rs", "contains": "only_explicit_switches_can_take_over_a_busy_speaker" },
   { "feature": "应用分流", "file": "crates/platform/src/homepod/mod.rs", "contains": "selecting_a_speaker_from_the_pc_only_casts_the_chosen_app" },
+  { "feature": "应用分流", "file": "crates/platform/src/homepod/capture.rs", "contains": "local_edge_keeps_netease_on_homepods_without_attenuating_the_recorder" },
   { "feature": "多音箱", "file": "crates/platform/src/homepod/test_receiver.rs", "contains": "two_encrypted_receivers_share_timestamps_and_recover_a_missing_packet" },
   { "feature": "HomePod 投放", "file": "crates/platform/src/homepod/capture.rs", "contains": "VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK" },
   { "feature": "应用分流", "file": "crates/platform/src/homepod/mix.rs", "contains": "app_routes_feed_only_the_chosen_speakers_on_the_same_frame" },
