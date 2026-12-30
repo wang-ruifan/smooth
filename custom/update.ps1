@@ -169,10 +169,45 @@ function Invoke-WithCargoLock([scriptblock]$Task) {
     }
 }
 
-function Build-Candidate([string]$Version, [string]$Commit, [string[]]$Approved) {
+# 直接计算文件的 SHA-256，兼容应用启动的 Windows PowerShell。
+function Get-CandidateHash {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead("$sync\candidate.exe")
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
+function Test-CandidateIdentity([string]$Version, [string]$Commit) {
+    $exe = "$sync\candidate.exe"
+    return (Invoke-Tool $exe --version) -ceq "Smooth $Version" -and
+        (Invoke-Tool $exe --custom-root) -eq $root -and (Invoke-Tool $exe --custom-commit) -ceq $Commit
+}
+
+# 只复用通过验证且仍与本轮源码一致的程序。
+function Get-VerifiedCandidate([string]$Version, [string]$Tree, [string]$Source, [string]$MergeTarget) {
+    $path = "$sync\candidate.json"
+    if ($Rebuild -or !(Test-Path -LiteralPath $path -PathType Leaf) -or
+        !(Test-Path -LiteralPath "$sync\candidate.exe" -PathType Leaf)) { return }
+    try {
+        $record = Get-Content -LiteralPath $path -Encoding UTF8 -Raw | ConvertFrom-Json
+        if ($record.commit -isnot [string] -or $record.commit -cnotmatch '^[0-9a-f]{40}$' -or
+            $Version -cne $record.version -or $Tree -cne $record.tree -or $root -ne $record.root) { return }
+        if ($MergeTarget) {
+            # 核对合并树和两个父提交，沿用上次生成的合并提交号。
+            if ((Read-Work show -s '--format=%T %P' $record.commit) -cne "$Tree $Source $MergeTarget") { return }
+        } elseif ($Source -cne $record.commit) { return }
+        if ((Get-CandidateHash) -cne $record.sha256 -or !(Test-CandidateIdentity $Version $record.commit)) { return }
+        return $record
+    } catch {
+        Add-Content -LiteralPath $log -Encoding UTF8 -Value "无法复用上次构建，重新验证。$($_.Exception.Message)"
+    }
+}
+
+function Build-Candidate([string]$Commit) {
     Enable-Toolchain
     $env:SMOOTH_CUSTOM_COMMIT = $Commit
-    Test-Features $Approved
     Push-Location -LiteralPath $work
     try {
         Show-Step 35 '验证定制功能并运行工作区测试'
@@ -182,10 +217,6 @@ function Build-Candidate([string]$Version, [string]$Commit, [string[]]$Approved)
         Show-Step 65 '编译定制版'
         Invoke-Tool cargo build -j $jobs --release --locked --package smooth-shell | Out-Null
         $built = Join-Path $env:CARGO_TARGET_DIR 'release\smooth.exe'
-        if ((Invoke-Tool $built --version) -cne "Smooth $Version" -or (Invoke-Tool $built --custom-root) -ne $root -or
-            (Invoke-Tool $built --custom-commit) -cne $Commit) {
-            throw '构建的版本号、提交或定制仓库路径不匹配。'
-        }
         Copy-Item -LiteralPath $built -Destination "$sync\candidate.exe" -Force
     } finally { Pop-Location }
 }
@@ -266,20 +297,35 @@ function Invoke-Sync {
         $approved = @(if ($merge) { Get-ApprovedFeatures $review $tree })
         if (!$merge -and $tree -ne (Read-Git rev-parse "$($source)^{tree}")) { throw '隔离目录有额外修改，请先检查。' }
         Read-Work diff --cached --check | Out-Null
-        # 预先生成候选提交号，验证通过前保留隔离目录的合并状态。
-        $result = if ($merge) { Read-Work commit-tree $tree -p $base -p $target -m "同步官方正式版 $tag" } else { $source }
-        Build-Candidate $version $result $approved
+        Test-Features $approved
+        $mergeTarget = if ($merge) { $target }
+        $cached = Get-VerifiedCandidate $version $tree $source $mergeTarget
+        if ($cached) {
+            $result = $cached.commit
+            $sum = $cached.sha256
+            Show-Step 85 '复用已验证的定制版'
+        } else {
+            # 预先生成候选提交号，验证通过前保留隔离目录的合并状态。
+            $result = if ($merge) { Read-Work commit-tree $tree -p $base -p $target -m "同步官方正式版 $tag" } else { $source }
+            Build-Candidate $result
+            $sum = Get-CandidateHash
+            if (!(Test-CandidateIdentity $version $result)) { throw '构建的版本号、提交或定制仓库路径不匹配。' }
+        }
         if ((Read-Work rev-parse HEAD) -ne $source -or (Read-Work branch --show-current) -or
             (Read-Work write-tree) -ne $tree -or (Read-Work diff --name-only) -or (Read-Work ls-files --others --exclude-standard)) {
             throw '构建期间隔离目录已变化，请检查后重试。'
         }
         Assert-Checkout $base
+        if ($merge -and ((Read-Work rev-parse --verify MERGE_HEAD) -ne $target -or (Read-Work rev-parse "$($result)^{tree}") -ne $tree -or
+            (Read-Work rev-parse "$($result)^1") -ne $base -or (Read-Work rev-parse "$($result)^2") -ne $target)) {
+            throw '合并提交与验证结果不一致。'
+        }
+        if (!$cached) {
+            @{ version = $version; commit = $result; tree = $tree; root = $root; sha256 = $sum } |
+                ConvertTo-Json | Set-Content -LiteralPath "$sync\candidate.json" -Encoding UTF8
+        }
         if ($merge) {
             Show-Step 88 '验证完成，合并到 custom'
-            if ((Read-Work rev-parse --verify MERGE_HEAD) -ne $target -or (Read-Work rev-parse "$($result)^{tree}") -ne $tree -or
-                (Read-Work rev-parse "$($result)^1") -ne $base -or (Read-Work rev-parse "$($result)^2") -ne $target) {
-                throw '合并提交与验证结果不一致。'
-            }
             Read-Work checkout --detach $result | Out-Null
         }
         if ($result -ne $base) {
@@ -307,7 +353,6 @@ function Invoke-Sync {
         Set-Content -LiteralPath "$sync\built.txt" -Value $result -Encoding ascii
         Show-Step 100 "定制版已生成 $exe"
     } else {
-        $sum = (Get-FileHash -LiteralPath "$sync\candidate.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
         Write-Host "CANDIDATE $version $result"
         Write-Host "READY $sum"
     }

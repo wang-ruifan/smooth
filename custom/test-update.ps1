@@ -11,13 +11,52 @@ function Assert-Stopped([scriptblock]$Action, [string]$Reason) {
 
 # 用本地仓库验证同步过程，替换联网查询和耗时的编译。
 function Get-ReleaseTag { return $releaseTag }
-function Build-Candidate([string]$Version, [string]$Commit, [string[]]$Approved) {
+function Get-FileHash { throw '当前环境没有 Get-FileHash。' }
+function Build-Candidate([string]$Commit) {
     if ($failBuild) { throw '模拟构建失败' }
-    if ($Approved.Count) { Test-Features $Approved }
-    if ((Read-Work write-tree) -ne (Read-Work rev-parse "$($Commit)^{tree}") -or (Get-SourceVersion $Commit) -ne $Version) {
+    if ((Read-Work write-tree) -ne (Read-Work rev-parse "$($Commit)^{tree}")) {
         throw '候选提交与构建内容不一致。'
     }
     Set-Content -LiteralPath "$sync\candidate.exe" -Value $Commit -Encoding ascii
+}
+
+function Test-CandidateIdentity([string]$Version, [string]$Commit) {
+    return (Get-Content -LiteralPath "$sync\candidate.exe") -ceq $Commit -and (Get-SourceVersion $Commit) -ceq $Version
+}
+
+function Test-CandidateReuse {
+    $failBuild = $true
+    $record = Get-Content -LiteralPath "$sync\candidate.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $reply = @(Invoke-Sync 6>&1 | ForEach-Object { "$_" })
+    if ($reply -cnotcontains "CANDIDATE 1.0.0 $ExpectedCommit" -or $reply -cnotcontains "READY $($record.sha256)" -or
+        $reply -cnotcontains '复用已验证的定制版') { throw '重试未返回已验证的程序和校验值。' }
+    if ((Get-VerifiedCandidate '1.0.0' $record.tree $RunningCommit) -or
+        (Get-VerifiedCandidate '1.0.1' $record.tree $ExpectedCommit) -or
+        (Get-VerifiedCandidate '1.0.0' ('0' * 40) $ExpectedCommit)) { throw '提交、版本或源码不匹配时复用了程序。' }
+    Assert-Stopped { $Rebuild = $true; Invoke-Sync } '模拟构建失败'
+    Set-Content -LiteralPath "$sync\candidate.json" -Value '{' -Encoding ascii
+    Assert-Stopped { Invoke-Sync } '模拟构建失败'
+    $record | ConvertTo-Json | Set-Content -LiteralPath "$sync\candidate.json" -Encoding UTF8
+    [IO.File]::WriteAllText("$sync\candidate.exe", 'abc', [Text.Encoding]::ASCII)
+    if ((Get-CandidateHash) -cne 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') { throw '文件校验值错误。' }
+    Assert-Stopped { Invoke-Sync } '模拟构建失败'
+}
+
+# 模拟验证通过后合并中断，重试时必须沿用原提交号。
+function Test-MergeRetry {
+    $blockCheckout = $true
+    function Read-Work {
+        if ($blockCheckout -and $args[0] -ceq 'checkout') { throw '模拟合并中断' }
+        Invoke-Tool git -C $work @args
+    }
+    Assert-Stopped { Invoke-Sync } '模拟合并中断'
+    $record = Get-Content -LiteralPath "$sync\candidate.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    if (Get-VerifiedCandidate $record.version $record.tree $localHead $RunningCommit) { throw '合并目标变化后复用了程序。' }
+    $blockCheckout = $false
+    $failBuild = $true
+    Invoke-Sync
+    if ((Read-Git rev-parse HEAD) -cne $record.commit) { throw '合并重试改变了候选提交号。' }
+    Invoke-Sync
 }
 
 function Open-ReviewLink([string]$Url) {
@@ -80,7 +119,7 @@ function Test-CustomUpdate {
     $failBuild = $false
     Invoke-Sync
     if ((Read-Git rev-parse HEAD) -ne $ExpectedCommit -or !(Test-Path "$root\feature.txt")) { throw '同版本提交未同步。' }
-    Set-Content "$sync\candidate.exe" 'old' -Encoding ascii
+    Test-CandidateReuse
     Invoke-Sync
     if ((Get-Content "$sync\candidate.exe") -ne $ExpectedCommit) { throw '源码已同步时未更新旧程序。' }
     $RunningCommit = $ExpectedCommit
@@ -116,7 +155,7 @@ function Test-CustomUpdate {
     if ((Read-Git rev-parse HEAD) -ne $localHead -or (Read-Work rev-parse MERGE_HEAD) -ne (Invoke-RemoteGit rev-parse HEAD)) { throw '未保留正式版合并状态。' }
     Assert-Stopped { $Custom = $true; Invoke-Sync } '请先完成隔离目录中的正式版更新'
     $failBuild = $false
-    Invoke-Sync
+    Test-MergeRetry
     if ((Read-Git rev-parse HEAD) -ne (Get-Content "$sync\candidate.exe") -or (Read-Git rev-parse 'HEAD^1') -ne $localHead -or
         (Read-Git rev-parse 'HEAD^2') -ne (Invoke-RemoteGit rev-parse HEAD) -or (Test-Path $work)) { throw '正式版合并提交不匹配。' }
     if ($calls.opens) { throw '无冲突的重试应复用只读结果，不打开桌面。' }
