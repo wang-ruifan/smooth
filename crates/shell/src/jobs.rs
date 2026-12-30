@@ -66,6 +66,7 @@ pub enum Msg {
     Keyboard(os::keyboard::Now),
     Desks(os::desks::Desks),
     Notes(os::notify::Event),
+    NoteResult(Box<os::notify::Note>, bool, bool),
     Tray(os::tray::Event),
     Numbers(os::badges::Numbers),
     Windows(os::wins::Change),

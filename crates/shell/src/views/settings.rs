@@ -1153,7 +1153,7 @@ fn alerts(l: &mut List) {
         l.button(tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"), tr("Open settings"), Act::Url("ms-settings:privacy-notifications".into()));
     }
     if cfg.alerts.in_pill {
-        l.toggle(tr("Hide the banners of Windows"), tr("Except for calls, alarms and reminders, which have buttons"), cfg.alerts.only_ours, |c| c.alerts.only_ours ^= true);
+        l.toggle(tr("Hide the banners of Windows"), "", cfg.alerts.only_ours, |c| c.alerts.only_ours ^= true);
         l.toggle(tr("When a window or a tray icon flashes"), tr("Some messengers do nothing else when somebody writes"), cfg.alerts.flashing, |c| c.alerts.flashing ^= true);
     }
 }

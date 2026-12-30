@@ -135,7 +135,7 @@ pub fn pill_width(st: &State, sh: &Shared, ctx: Ctx) -> f32 {
 }
 pub fn pill_height(st: &State, monitor: isize) -> f32 {
     match st.pill(monitor) {
-        Pill::Toast => 62.0,
+        Pill::Toast => 62.0 + st.toast.as_ref().map_or(0.0, |t| super::note::height(&t.note)),
         _ => PILL_H,
     }
 }
@@ -1610,6 +1610,9 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
         }
         Pill::Toast => {
             let Some(t @ Toast { note: n, to, .. }) = &st.toast else { return };
+            if !n.controls.empty() {
+                return f.add(super::note::W, |ui, _| super::note::interactive(ui, t));
+            }
             let file = if let To::File(p) = to { Some(p) } else { None };
             f.gap(16.0);
             f.add(32.0, |ui, r| super::note::face(ui, t, r));

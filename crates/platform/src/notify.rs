@@ -2,7 +2,7 @@
 use crate::sqlite::Db;
 use crate::Post;
 use smooth_core::looks::{Asks, Looks};
-use smooth_core::toast::{asks, click_named, face, lines, native_body, session, source, tag_words, Click, Face, CODEX};
+use smooth_core::toast::{asks, click_named, controls, face, lines, native_body, session, source, tag_words, Click, Controls, Face, CODEX};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::fs::File;
@@ -48,10 +48,15 @@ pub struct Note {
     pub source: Option<String>,
     /// The tray icon it came with, whose program wants to know about a click.
     pub tray: Option<crate::tray::Icon>,
-    /// It waits for an answer, which only the banner of Windows can take.
+    pub controls: Controls,
+    /// 延长需要响应的通知的停留时间。
     pub asks: bool,
 }
 impl Note {
+    pub fn same_notification(&self, other: &Self) -> bool {
+        self.id == other.id && self.aumid == other.aumid && self.at == other.at && self.click == other.click && self.title == other.title && self.body == other.body && self.controls == other.controls
+    }
+
     /// The program, and the website if there is one.
     pub fn whole_sender(&self) -> String {
         self.source.as_ref().map_or_else(|| self.app.clone(), |s| format!("{} · {s}", self.app))
@@ -129,6 +134,7 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
             click: destination(&sender, &xml, &group, &tag),
             asks: asks(&sender, &xml),
+            controls: controls(&xml, &values),
             aumid: sender,
             title,
             body: lines.join("\n"),
@@ -166,8 +172,8 @@ fn ask(n: &UserNotification) -> Result<Note> {
         at: at / SECOND - EPOCH,
         face: None,
         source: None,
-        // There is no telling, so Windows had better show it.
-        asks: true,
+        controls: Controls::default(),
+        asks: false,
         tray: None,
     })
 }
@@ -184,6 +190,42 @@ pub enum Activation {
 pub fn activate(note: &Note, known: &[Note], open: impl FnOnce(&str) -> bool) -> Activation {
     let Some(current) = read(known) else { return Activation::Unavailable };
     native::activate(note, &current, open)
+}
+
+/// 从当前系统记录核对按钮和输入值，防止把回复交给替换后的通知。
+pub fn perform(note: &Note, index: usize, input: &[(String, String)]) -> bool {
+    let Some(all) = read(std::slice::from_ref(note)) else { return false };
+    let Some(target) = all.iter().find(|n| note.same_notification(n)) else { return false };
+    invoke_button(target, index, input)
+}
+
+fn invoke_button(note: &Note, index: usize, input: &[(String, String)]) -> bool {
+    use smooth_core::toast::Action::*;
+    let Some(button) = note.controls.buttons.get(index) else { return false };
+    let app = &note.aumid;
+    if note.id == 0
+        || app.is_empty()
+        || app.contains('\0')
+        || input.len() != note.controls.inputs.len()
+        || input.iter().zip(&note.controls.inputs).any(|((k, v), f)| *k != f.id || k.contains('\0') || v.contains('\0') || (!f.options.is_empty() && !f.options.iter().any(|(id, _)| id == v)))
+    {
+        return false;
+    }
+    match &button.action {
+        Dismiss => true,
+        Snooze => false,
+        Protocol(url) => crate::util::open(url),
+        Background(args) => wpn::dispatch_input(app, args, "background", input).unwrap_or(false),
+        Foreground(args) => {
+            if let Some(class) = crate::apps::listener(app) {
+                return tell_input(&class, app, args, input).is_ok();
+            }
+            if app.contains('!') && !args.starts_with("type=") && wpn::dispatch_input(app, args, "foreground", input).unwrap_or(false) {
+                return true;
+            }
+            wpn::respond(note, args, input).is_ok()
+        }
+    }
 }
 
 /// Tell a program which of its notifications was clicked, so that it can go to the right place, as the banners of Windows
@@ -205,11 +247,18 @@ fn by_name(class: &GUID) -> bool {
     crate::util::reg_text(HKEY_CURRENT_USER, &format!(r"Software\Classes\CLSID\{{{class:?}}}"), "").is_some_and(|name| name == "Electron Notification Activator")
 }
 fn tell(class: &GUID, aumid: &str, words: &str) -> Result<()> {
+    tell_input(class, aumid, words, &[])
+}
+
+fn tell_input(class: &GUID, aumid: &str, words: &str, input: &[(String, String)]) -> Result<()> {
+    use windows::Win32::UI::Notifications::NOTIFICATION_USER_INPUT_DATA;
+    let strings: Vec<_> = input.iter().map(|(k, v)| (HSTRING::from(k), HSTRING::from(v))).collect();
+    let data: Vec<_> = strings.iter().map(|(k, v)| NOTIFICATION_USER_INPUT_DATA { Key: PCWSTR(k.as_ptr()), Value: PCWSTR(v.as_ptr()) }).collect();
     unsafe {
         let who: INotificationActivationCallback = CoCreateInstance(class, None, CLSCTX_LOCAL_SERVER)?;
         // It may come to the front.
         let _ = CoAllowSetForegroundWindow(&who, None);
-        who.Activate(&HSTRING::from(aumid), &HSTRING::from(words), &[])
+        who.Activate(&HSTRING::from(aumid), &HSTRING::from(words), &data)
     }
 }
 
@@ -404,7 +453,20 @@ mod tests {
         ] {
             db.rows(sql, 0).unwrap();
         }
-        let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        let known = Note {
+            id: 9,
+            app: "Some app".into(),
+            aumid: "Some.App".into(),
+            title: String::new(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            controls: Default::default(),
+            asks: false,
+        };
         let all = notes(&db, 1000, 500 * SECOND, std::slice::from_ref(&known)).unwrap();
         assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3, 4, 8], "2 has run out, 5 is no toast, 6 and 7 are from before the restart");
         assert_eq!(all[0], Note { id: 1, click: Some(Click::Native), title: "Hi".into(), body: "there".into(), at: 900, ..known });

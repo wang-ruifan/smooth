@@ -94,7 +94,7 @@ pub fn topics(st: &State, monitor: isize, w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
-        What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | KEYBOARD | WEATHER,
+        What::Island(I::Pill) => PILL | EDIT | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | KEYBOARD | WEATHER,
         What::Island(I::Status) => CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
         What::Island(I::Tray) | What::Widget(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
@@ -130,7 +130,7 @@ pub fn topics(st: &State, monitor: isize, w: &What) -> u32 {
         What::Menu(Menu::Desktops) => VIEW | APPS,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
-        What::Note => NOTES | ICONS,
+        What::Note => NOTES | ICONS | EDIT,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS | UPDATE | PLAYERS,
     }
 }
@@ -189,7 +189,7 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
             } + if st.pill_lies(monitor) { " lies" } else { "" },
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
-        What::Note => (st.toast.as_ref().map_or(String::new(), |t| format!("note{}{}", t.note.id, t.note.title)), String::new()),
+        What::Note => (st.reply.as_ref().or(st.toast.as_ref()).map_or(String::new(), |t| format!("note{}{}", t.note.id, t.note.title)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::HomePod(p) => ("homepod".into(), format!("{p:?}")),

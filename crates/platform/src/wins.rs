@@ -922,6 +922,7 @@ pub fn watch(post: Post<Change>) {
             EVENT_OBJECT_SHOW => {
                 match class(h).as_str() {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
+                    "Windows.UI.Core.CoreWindow" if NO_BANNERS.load(Relaxed) && is_banner(h) && !cloaked(h) => return banner(h, true),
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
                     _ => return,
                 }

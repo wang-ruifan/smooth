@@ -97,7 +97,7 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
 /// How tall the list has to be for all that waits there. The same for every tab, so that they stay where they are when
 /// another one is chosen. What was copied is always a lot, and has a window of its own.
 fn needs(st: &State) -> f32 {
-    tabs(st).into_iter().map(|t| if t == Tab::Stash { 0.0 } else { rows(st, t) as f32 * row_height(t) + if t == Tab::Todo { 42.0 } else { 34.0 } }).fold(0.0, f32::max)
+    tabs(st).into_iter().map(|t| if t == Tab::Stash { 0.0 } else { list_height(st, t) + if t == Tab::Todo { 42.0 } else { 34.0 } }).fold(0.0, f32::max)
 }
 /// Whether the whole month leaves no room for the lists.
 pub fn crowded_out(st: &State, ctx: Ctx) -> bool {
@@ -206,7 +206,7 @@ pub fn draw(ui: &mut Ui) {
             }
         } else {
             let extra = if on == Tab::Stash { 34.0 } else { 0.0 };
-            ui.out.body = Some((list, rows as f32 * row_height(on) + extra));
+            ui.out.body = Some((list, list_height(st, on) + extra));
         }
     }
     if st.cfg.home.calendar {
@@ -452,6 +452,12 @@ fn rows(st: &State, t: Tab) -> usize {
         Tab::Notes => st.note_rows().len(),
     }
 }
+fn list_height(st: &State, t: Tab) -> f32 {
+    if t == Tab::Notes {
+        return st.note_rows().iter().map(|r| row_height(t) + super::note::height(&st.notes[r.i])).sum();
+    }
+    rows(st, t) as f32 * row_height(t)
+}
 fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
@@ -542,13 +548,18 @@ pub fn body(ui: &mut Ui) {
         }
         Tab::Notes => {
             let rows = st.note_rows();
+            let height = |r: &NoteRow| h + super::note::height(&st.notes[r.i]);
             if let Some(first) = rows.iter().position(|r| r.open) {
-                let n = rows.iter().filter(|r| r.open).count();
-                ui.plate(rect(a.x, a.y + first as f32 * h + 1.0, a.w, n as f32 * h - 2.0), 12.0, c.card);
+                let before: f32 = rows[..first].iter().map(height).sum();
+                let group: f32 = rows.iter().filter(|r| r.open).map(height).sum();
+                ui.plate(rect(a.x, a.y + before + 1.0, a.w, group - 2.0), 12.0, c.card);
             }
             for row in rows {
                 let n = &st.notes[row.i];
                 let mut r = a.cut_top(h);
+                if !n.controls.empty() {
+                    super::note::controls(ui, n, a.cut_top(super::note::height(n)).inset(10.0, 0.0));
+                }
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
                 ui.spot(hit, &pair(n.whole_sender(), format!("{}. {}", n.title, n.body)), 12.0, Act::NoteOpen(n.id)).alt = super::note::about(st, n, false).unwrap_or(Act::None);
                 r.cut_left(8.0);
@@ -721,10 +732,58 @@ mod tests {
 
     fn notes(n: u32) -> Vec<Note> {
         (1..=n)
-            .map(|id| Note { id, app: "Mail".into(), aumid: String::new(), title: "Hi".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false })
+            .map(|id| Note {
+                id,
+                app: "Mail".into(),
+                aumid: String::new(),
+                title: "Hi".into(),
+                body: String::new(),
+                at: 0,
+                face: None,
+                click: None,
+                source: None,
+                tray: None,
+                controls: Default::default(),
+                asks: false,
+            })
             .collect()
     }
 
+    #[test]
+    fn replies_and_buttons_are_part_of_the_smooth_notification() {
+        let easel = Easel::new();
+        let ctx = screen(1080.0);
+        let mut st = state();
+        st.tab = Tab::Notes;
+        st.notes = notes(2);
+        st.notes[0].controls = smooth_core::toast::controls(
+            r#"<toast><actions><input id="reply" type="text" placeHolderContent="回复"/><action content="发送" arguments="reply" hint-inputId="reply"/></actions></toast>"#,
+            &[],
+        );
+        st.notes[1].controls = smooth_core::toast::controls(r#"<toast><actions><action content="接受" arguments="accept"/><action content="拒绝" arguments="reject"/></actions></toast>"#, &[]);
+        let h = list_height(&st, Tab::Notes);
+        assert!(h > 2.0 * row_height(Tab::Notes));
+        let list = easel.draw(&st, ctx, (404.0, h), body);
+        let send = list.spots.iter().find(|x| matches!(x.act, Act::NoteAction(1, 0))).unwrap();
+        let reply = list.spots.iter().find(|x| matches!(x.act, Act::Field(Field::Reply(1, 0)))).unwrap();
+        let next = list.spots.iter().find(|x| matches!(x.act, Act::NoteOpen(2))).unwrap();
+        assert!(reply.r.right() <= send.r.x && send.r.bottom() <= next.r.y);
+        assert_eq!(list.spots.iter().filter(|x| matches!(x.act, Act::NoteAction(2, _))).count(), 2);
+        st.toast = Some(Toast { note: st.notes[0].clone(), to: To::Sender, until: std::time::Instant::now() + std::time::Duration::from_secs(30) });
+        let size = (super::super::note::W, 62.0 + super::super::note::height(&st.notes[0]));
+        let card = easel.draw(&st, ctx, size, super::super::note::draw);
+        let pill = easel.draw(&st, ctx, size, |ui| super::super::bar::draw(ui, smooth_core::config::Island::Pill));
+        for out in [card, pill] {
+            assert!(out.spots.iter().any(|x| matches!(x.act, Act::Field(Field::Reply(1, 0)))));
+            assert!(out.spots.iter().any(|x| matches!(x.act, Act::NoteAction(1, 0)) && x.r.right() <= size.0 && x.r.bottom() <= size.1));
+        }
+        st.reply = st.toast.take();
+        st.toast = Some(Toast { note: st.notes[1].clone(), to: To::Sender, until: std::time::Instant::now() + std::time::Duration::from_secs(30) });
+        let pinned = easel.draw(&st, ctx, size, super::super::note::draw);
+        assert!(pinned.spots.iter().any(|x| matches!(x.act, Act::Field(Field::Reply(1, 0)))));
+        assert!(!pinned.spots.iter().any(|x| matches!(x.act, Act::NoteAction(2, _))));
+        assert!(st.pill(1) != Pill::Toast && st.card(1).is_none());
+    }
     #[test]
     fn many_notifications_do_not_push_the_button_to_clear_them_out_of_sight() {
         let easel = Easel::new();

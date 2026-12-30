@@ -12,7 +12,7 @@ fn current(note: &Note, all: &[Note]) -> bool {
             Some(Click::Native) => true,
             None => false,
         }
-        && all.iter().any(|n| n.id == note.id && n.aumid == note.aumid && n.at == note.at && n.click == note.click && n.title == note.title && n.body == note.body)
+        && all.iter().any(|n| note.same_notification(n))
 }
 
 #[derive(Debug, PartialEq)]
@@ -70,6 +70,7 @@ mod tests {
             click: Some(Click::Tell(format!("type=click&tag={id}"))),
             source: None,
             tray: None,
+            controls: Default::default(),
             asks: false,
         }
     }
@@ -214,5 +215,62 @@ mod tests {
             assert_eq!(wins::foreground(), before);
         }
         Ok(())
+    }
+
+    #[test]
+    #[ignore = "需要交互式 Windows 桌面和自建通知来源"]
+    fn windows_delivers_reply_to_original_notification_without_opening_sender() -> windows::core::Result<()> {
+        use std::time::Duration;
+        use windows::core::*;
+        use windows::Data::Xml::Dom::XmlDocument;
+        use windows::Foundation::{IPropertyValue, TypedEventHandler};
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        use windows::UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let app = std::env::var("SMOOTH_TEST_TOAST_AUMID").unwrap();
+        let source = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&app))?;
+        let key = format!("reply-{}", std::process::id());
+        let xml = XmlDocument::new()?;
+        xml.LoadXml(&HSTRING::from(format!(
+            r#"<toast launch="open"><visual><binding template="ToastGeneric"><text>Smooth 通知测试</text><text>{key}</text></binding></visual>
+            <actions><input id="reply" type="text" placeHolderContent="输入回复"/><action activationType="foreground" content="发送" hint-inputId="reply" arguments="type=reply&amp;tag=123"/></actions><audio silent="true"/></toast>"#
+        )))?;
+        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        toast.SetTag(&HSTRING::from(&key))?;
+        toast.SetSuppressPopup(true)?;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let token = toast.Activated(&TypedEventHandler::new(move |_, event: Ref<IInspectable>| {
+            let e = event.ok()?.cast::<ToastActivatedEventArgs>()?;
+            let value = e.UserInput()?.Lookup(h!("reply"))?.cast::<IPropertyValue>()?.GetString()?;
+            let _ = tx.send((e.Arguments()?.to_string(), value.to_string()));
+            Ok(())
+        }))?;
+        source.Show(&toast)?;
+        std::thread::sleep(Duration::from_millis(650));
+        let all = super::super::read(&[]).unwrap_or_default();
+        let target = all.iter().find(|n| n.aumid == app && n.body == key);
+        let text = "测试回复 & <ok> 🙂";
+        let input = [("reply".into(), text.into())];
+        let front = crate::wins::foreground();
+        let sent = target.is_some_and(|n| super::super::perform(n, 0, &input));
+        let heard = rx.recv_timeout(Duration::from_secs(3));
+        let _ = source.Hide(&toast);
+        toast.RemoveActivated(token)?;
+        assert!(target.is_some());
+        assert!(sent);
+        assert_eq!(heard.unwrap(), ("type=reply&tag=123".into(), text.into()));
+        assert_eq!(crate::wins::foreground(), front);
+        assert!(rx.try_recv().is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn changed_buttons_invalidate_the_whole_click() {
+        let mut n = note(1, "ChatGPT", CODEX);
+        let form = |args: &str| smooth_core::toast::controls(&format!("<toast><actions><action content='确认' arguments='{args}'/></actions></toast>"), &[]);
+        n.controls = form("open");
+        let other = Note { controls: form("approve"), ..n.clone() };
+        assert!(!n.same_notification(&other));
+        assert!(!current(&n, &[other]));
     }
 }

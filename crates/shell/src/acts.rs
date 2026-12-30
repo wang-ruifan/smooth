@@ -441,6 +441,8 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::NoteAction(id, i) => self.note_action(id, i),
+            Act::NoteChoice(id, i) => self.choose_input(id, i),
             Act::NoteOpen(id) => {
                 let note = self.st.note(id).cloned();
                 // After a while of focus: to the break that has begun, and to what came in the meantime.
@@ -474,6 +476,10 @@ impl App {
             }
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
+                if matches!(self.st.field, Some(Field::Reply(..))) {
+                    self.set_field(None);
+                }
+                self.st.drafts.retain(|f, _| !matches!(f, Field::Reply(..)));
                 self.st.notes.clear();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
@@ -848,6 +854,88 @@ impl App {
             }
         }
     }
+
+    fn choose_input(&mut self, id: u32, index: usize) {
+        if self.st.sending.contains(&id) {
+            return;
+        }
+        let Some(input) = self.st.note(id).and_then(|n| n.controls.inputs.get(index)) else { return };
+        if input.options.is_empty() {
+            return;
+        }
+        let f = Field::Reply(id, index);
+        let value = self.st.drafts.get(&f).map_or(input.initial.as_str(), |v| &v.text);
+        let i = input.options.iter().position(|(v, _)| v == value).map_or(0, |i| (i + 1) % input.options.len());
+        self.st.drafts.insert(f, TextBox::new(&input.options[i].0));
+        self.dirty |= topic::NOTES | topic::EDIT;
+    }
+
+    /// 只执行明确选择的操作，保留失败时的草稿。
+    fn note_action(&mut self, id: u32, index: usize) {
+        use smooth_core::toast::Action;
+        if self.st.sending.contains(&id) {
+            return;
+        }
+        let Some(n) = self.st.note(id).cloned() else { return };
+        let Some(b) = n.controls.buttons.get(index) else { return };
+        let mut input = Vec::new();
+        for (i, f) in n.controls.inputs.iter().enumerate() {
+            let field = Field::Reply(id, i);
+            if self.st.drafts.get(&field).is_some_and(TextBox::composing) {
+                return;
+            }
+            let value = self.st.drafts.get(&field).map_or(f.initial.as_str(), |t| &t.text);
+            if b.input.as_ref() == Some(&f.id) && value.trim().is_empty() {
+                return;
+            }
+            input.push((f.id.clone(), value.to_owned()));
+        }
+        if b.action == Action::Snooze {
+            let minutes = input.iter().find(|(k, _)| Some(k) == b.input.as_ref()).and_then(|(_, v)| v.parse::<u64>().ok()).unwrap_or(5).clamp(1, 1440);
+            self.later(Tick::Remind(id, n.at), minutes * 60_000);
+            self.st.toast.take_if(|t| t.note.id == id);
+            self.end_reply(id);
+            self.dirty |= topic::NOTES;
+            return;
+        }
+        let keep = b.pending;
+        self.st.sending.push(id);
+        self.st.failed_note = None;
+        self.dirty |= topic::NOTES;
+        let link = self.link.clone();
+        util::thread("notification-action", move || {
+            let ok = notify::perform(&n, index, &input);
+            link.send(jobs::Msg::NoteResult(Box::new(n), ok, keep));
+        });
+    }
+
+    pub fn end_reply(&mut self, id: u32) {
+        if self.st.reply.as_ref().is_some_and(|t| t.note.id == id) {
+            self.close(true);
+        } else if matches!(self.st.field,Some(Field::Reply(n,_)) if n==id) {
+            self.set_field(None);
+        }
+    }
+
+    pub fn note_result(&mut self, n: notify::Note, ok: bool, keep: bool) {
+        let id = n.id;
+        self.st.sending.retain(|i| *i != id);
+        self.dirty |= topic::NOTES;
+        if !self.st.notes.iter().any(|v| n.same_notification(v)) {
+            return;
+        }
+        if !ok {
+            self.st.failed_note = Some(id);
+            return;
+        }
+        self.end_reply(id);
+        self.st.drafts.retain(|f, _| !matches!(f,Field::Reply(i,_) if *i==id));
+        if keep {
+            self.to.notes(notify::Cmd::Look);
+        } else {
+            self.dismiss(id);
+        }
+    }
     /// 先收起 Smooth 弹窗，保留 Windows 原通知直到点击送达。
     fn hand_over(&mut self, note: notify::Note) {
         let known = self.st.notes.clone();
@@ -947,6 +1035,8 @@ impl App {
         }
     }
     fn dismiss(&mut self, id: u32) {
+        self.end_reply(id);
+        self.st.drafts.retain(|f, _| !matches!(f,Field::Reply(i,_) if *i==id));
         // Windows may have filed the message of a tray icon under a number of its own.
         let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0 && id == 0);
         if let Some(filed) = shown.and_then(|c| self.st.notes.iter().find(|n| self.st.same_message(c, n))).map(|n| n.id) {
@@ -1036,6 +1126,11 @@ impl App {
             a.dirty |= topic::EDIT;
         };
         match f {
+            Field::Reply(id, i) => {
+                if let Some(button) = self.st.note(id).and_then(|n| n.controls.submit(i)) {
+                    self.note_action(id, button);
+                }
+            }
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {

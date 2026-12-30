@@ -610,6 +610,7 @@ name = "smooth-core"
 version = "0.7.1"
 dependencies = [
  "miniz_oxide",
+ "quick-xml",
  "serde",
  "serde_json",
  "smooth-shapes",

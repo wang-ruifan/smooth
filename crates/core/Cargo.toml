@@ -8,6 +8,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+quick-xml = "0.43"
 smooth-shapes.workspace = true
 serde.workspace = true
 serde_json.workspace = true

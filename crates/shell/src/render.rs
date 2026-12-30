@@ -1249,6 +1249,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         face: None,
         click: None,
         source: None,
+        controls: Default::default(),
         asks: false,
         tray: None,
     };

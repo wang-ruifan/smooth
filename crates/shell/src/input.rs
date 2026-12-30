@@ -36,6 +36,7 @@ pub enum Grab {
         label: String,
         /// The window it is about. Two can have the same title.
         window: Option<isize>,
+        note: Option<Box<smooth_platform::notify::Note>>,
         button: Button,
         /// Whether Shift was held.
         shift: bool,
@@ -743,6 +744,7 @@ impl App {
                 Grab::Slide(s.clone(), r, thick)
             }
             (Act::Field(f), Button::Left) => {
+                self.begin_reply(n, slot, *f);
                 self.set_field(Some(*f));
                 self.place_caret(n, slot, *f, x, win::held(VK_SHIFT));
                 Grab::Text(*f, slot)
@@ -759,7 +761,11 @@ impl App {
                     Act::StartTile(tile) => Some(tile.clone()),
                     _ => None,
                 };
-                Grab::Press { win: h, slot, place, label: spot.label.clone(), window: window_of(&spot.act), button, shift: win::held(VK_SHIFT), x, y, drag, pin, take: spot.take }
+                let note = match spot.act {
+                    Act::NoteAction(id, _) | Act::NoteChoice(id, _) => self.st.note(id).cloned().map(Box::new),
+                    _ => None,
+                };
+                Grab::Press { win: h, slot, place, note, label: spot.label.clone(), window: window_of(&spot.act), button, shift: win::held(VK_SHIFT), x, y, drag, pin, take: spot.take }
             }
         };
     }
@@ -798,13 +804,20 @@ impl App {
         let grab = std::mem::replace(&mut self.grab, Grab::None);
         win::capture(None);
         match grab {
-            Grab::Press { win, slot, place, label, window, button: b, shift, pin, .. } if win == h && b == button => {
+            Grab::Press { win, slot, place, label, window, note, button: b, shift, pin, .. } if win == h && b == button => {
                 self.squeeze(n, slot, false);
                 self.feel(n, slot, place, None);
                 let hit = self.screens[n].hit(&self.st, x, y);
                 let Some((spot, from)) = self.screens[n].spot(slot, place).map(|(s, r)| (s.clone(), r)) else { return };
                 // The page may have changed in the meantime; then this is a different button.
                 if hit != Some((slot, Some(place))) || spot.label != label || window_of(&spot.act) != window {
+                    return;
+                }
+                if let Act::NoteAction(id, _) | Act::NoteChoice(id, _) = spot.act {
+                    if !self.st.note(id).zip(note.as_ref()).is_some_and(|(current, pressed)| current.same_notification(pressed)) {
+                        return;
+                    }
+                } else if note.is_some() {
                     return;
                 }
                 if pin.is_some() && !matches!(&spot.act, Act::StartTile(t) if Some(t) == pin.as_ref()) {
@@ -1297,6 +1310,19 @@ impl App {
             win::cancel_ime(self.screens[n].input);
         }
     }
+    /// 点进回复框后将临时通知留在原处，交给可输入的面板。
+    fn begin_reply(&mut self, n: usize, slot: Slot, f: Field) {
+        let Field::Reply(id, _) = f else { return };
+        if !matches!(slot, Slot::Note | Slot::Bar(Island::Pill)) {
+            return;
+        }
+        let Some(area) = self.screens[n].surface(slot).filter(|s| s.what != What::Home).map(|s| s.rect) else { return };
+        let Some(t) = self.st.toast.take_if(|t| t.note.id == id) else { return };
+        self.st.reply = Some(t);
+        self.open(What::Note, Some(self.screens[n].m.id), Some(area));
+        self.dirty |= topic::NOTES;
+    }
+
     pub fn set_field(&mut self, f: Option<Field>) {
         if self.st.field == f {
             return;
@@ -1666,6 +1692,7 @@ impl App {
     fn focus_on(&mut self, n: usize, slot: Slot, p: Place) {
         let act = self.screens[n].spot(slot, p).map(|s| s.0.act.clone());
         if let Some(Act::Field(f)) = act {
+            self.begin_reply(n, slot, f);
             // A field shows its own caret.
             self.show_focus(None);
             self.set_field(Some(f));
@@ -2314,6 +2341,7 @@ impl App {
                 self.slide_end(x);
             }
             (Ask::Text(t), Act::Field(f)) => {
+                self.begin_reply(n, slot, *f);
                 self.set_field(Some(*f));
                 self.st.drafts.insert(*f, TextBox::new(&t));
                 self.dirty |= topic::EDIT;

@@ -106,11 +106,14 @@ pub fn face(xml: &str) -> Option<Face> {
     None
 }
 
+mod actions;
+pub use actions::{controls, Action, Button, Controls, Input};
+
 pub const CODEX: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
 
-/// Whether it waits for an answer, as a call, an alarm and a reminder do. That takes its buttons.
+/// 识别需要延长显示时间的通知。
 pub fn asks(aumid: &str, xml: &str) -> bool {
-    // 保留原生回复、审批等操作，忽略正文里的同名标签。
+    // 识别回复和审批等操作，忽略正文里的同名标签。
     let tail = xml.rsplit_once("</visual>").map_or(xml, |(_, tail)| tail);
     if tail.contains("<actions") && !dismiss_only(xml) {
         return true;

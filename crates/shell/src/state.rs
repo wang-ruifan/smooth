@@ -173,6 +173,7 @@ pub enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
+    Reply(u32, usize),
     Search,
     FolderName,
     Todo,
@@ -332,6 +333,8 @@ pub enum Act {
     TodoDone(usize),
     TodoDelete(usize),
     NoteOpen(u32),
+    NoteAction(u32, usize),
+    NoteChoice(u32, usize),
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
@@ -719,6 +722,10 @@ pub struct State {
     /// The sender whose notifications are all listed.
     pub unfolded: Option<String>,
     pub toast: Option<Toast>,
+    /// 固定正在回复的通知，避免新消息打断输入。
+    pub reply: Option<Toast>,
+    pub sending: Vec<u32>,
+    pub failed_note: Option<u32>,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -939,6 +946,9 @@ impl State {
             notes_denied: false,
             unfolded: None,
             toast: None,
+            reply: None,
+            sending: vec![],
+            failed_note: None,
             code: None,
             shot: None,
             volume_until: None,
@@ -1366,7 +1376,7 @@ impl State {
     }
     /// The corner of that screen that has a card for the newest notification now.
     pub fn card(&self, monitor: isize) -> Option<Corner> {
-        let there = self.tells(monitor) && self.toast.as_ref().is_some_and(|t| t.until > Instant::now());
+        let there = self.reply.is_none() && self.tells(monitor) && self.toast.as_ref().is_some_and(|t| t.until > Instant::now());
         Some(self.cfg.alerts.card).filter(|c| there && *c != Corner::Off)
     }
     /// 返回当前投放目标的音量和静音状态。
@@ -1396,7 +1406,7 @@ impl State {
     /// What it shows when that moment is over.
     pub fn pill_below(&self, monitor: isize) -> Pill {
         let now = Instant::now();
-        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now && self.tells(monitor) && self.cfg.alerts.card == Corner::Off);
+        let toast = self.toast.as_ref().map(|t| t.until).filter(|t| self.reply.is_none() && *t > now && self.tells(monitor) && self.cfg.alerts.card == Corner::Off);
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if shot.is_some() && shot > toast {
             // Of these two whichever came last.
@@ -1561,7 +1571,7 @@ impl State {
     }
     /// The one on show first: it may know about a tray icon.
     pub fn note(&self, id: u32) -> Option<&os::notify::Note> {
-        self.toast.iter().map(|t| &t.note).chain(&self.notes).find(|n| n.id == id)
+        self.reply.iter().chain(&self.toast).map(|t| &t.note).chain(&self.notes).find(|n| n.id == id)
     }
     pub fn unread(&self) -> usize {
         self.notes.len()
@@ -1644,6 +1654,7 @@ pub mod tests {
             face: None,
             click: None,
             source: None,
+            controls: Default::default(),
             asks: false,
             tray: None,
         };
@@ -1747,8 +1758,20 @@ pub mod tests {
     #[test]
     fn a_stale_notification_click_cannot_open_a_different_toast() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
-        let note =
-            |id| os::notify::Note { id, app: String::new(), aumid: String::new(), title: String::new(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        let note = |id| os::notify::Note {
+            id,
+            app: String::new(),
+            aumid: String::new(),
+            title: String::new(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            controls: Default::default(),
+            asks: false,
+        };
         st.notes.push(note(1));
         st.toast = Some(Toast { note: note(2), until: Instant::now(), to: To::Sender });
         assert_eq!(st.note(1), Some(&note(1)));
@@ -1780,7 +1803,20 @@ pub mod tests {
     #[test]
     fn news_is_in_the_pill_or_on_a_card() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
-        let note = os::notify::Note { id: 1, app: "a".into(), aumid: String::new(), title: "b".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
+        let note = os::notify::Note {
+            id: 1,
+            app: "a".into(),
+            aumid: String::new(),
+            title: "b".into(),
+            body: String::new(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            controls: Default::default(),
+            asks: false,
+        };
         st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Sender });
         assert!(st.pill(1) == Pill::Toast && st.card(1).is_none());
         st.cfg.alerts.card = Corner::TopRight;

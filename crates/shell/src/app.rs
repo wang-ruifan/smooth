@@ -65,6 +65,7 @@ pub enum Tick {
     Stats,
     /// Something the pill shows has run out.
     Pill,
+    Remind(u32, i64),
     /// The pause was more than the gap between two songs.
     Song,
     Windows,
@@ -92,8 +93,6 @@ pub enum Tick {
     Paste,
     /// The picture of a screenshot reaches the pill.
     Land,
-    /// Does a banner that was put away have to come back?
-    Banner,
     /// What is being dragged hangs straight again.
     Level,
     /// A list has stopped, so readers of the screen can be told where everything is now.
@@ -404,7 +403,6 @@ pub struct App {
     bubble: (isize, smooth_core::bubble::Bubble),
     /// Where the sound went when it was last heard of.
     output: String,
-    banner: smooth_core::banner::Banner,
     /// The last version of a screenshot that is being drawn on.
     pub sketch: Option<u64>,
     /// What is being dragged into another program.
@@ -598,7 +596,6 @@ impl App {
             theirs: Default::default(),
             bubble: Default::default(),
             output: String::new(),
-            banner: Default::default(),
             sketch: None,
             taking: None,
             reveal: false,
@@ -1032,10 +1029,15 @@ impl App {
                 let t = self.next_track.take();
                 self.track(t);
             }
+            Tick::Remind(id, at) => {
+                if let Some(n) = self.st.notes.iter().find(|n| n.id == id && n.at == at && !self.st.mutes(n)).cloned() {
+                    self.toast(n);
+                }
+            }
             Tick::Pill => {
                 let now = Instant::now();
                 // A card stays while it is pointed at.
-                if let (Some(t), Some((_, Slot::Note, _))) = (&mut self.st.toast, self.hover) {
+                if let (Some(t), Some((_, Slot::Note | Slot::Bar(Island::Pill), _))) = (&mut self.st.toast, self.hover) {
                     t.until = t.until.max(now + Duration::from_secs(1));
                 }
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
@@ -1052,11 +1054,6 @@ impl App {
             }
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
-            Tick::Banner => {
-                if self.banner.missed() {
-                    wins::let_banner();
-                }
-            }
             Tick::Level => self.level(),
             Tick::Rested => crate::uia::publish(self),
             Tick::Windows => {
@@ -1779,6 +1776,7 @@ impl App {
                 self.dirty |= topic::APPS;
             }
             Msg::Notes(e) => self.notes(e),
+            Msg::NoteResult(n, ok, keep) => self.note_result(*n, ok, keep),
             Msg::Tray(e) => self.tray(e),
             Msg::Numbers(n) => {
                 st.numbers = n;
@@ -1795,13 +1793,7 @@ impl App {
                 }
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
-            Msg::Windows(wins::Change::Banner) => {
-                self.to.notes(notify::Cmd::Look);
-                if self.banner.shown(Instant::now()) {
-                    wins::let_banner();
-                }
-                self.later(Tick::Banner, 2500);
-            }
+            Msg::Windows(wins::Change::Banner) => self.to.notes(notify::Cmd::Look),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -2883,6 +2875,9 @@ impl App {
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
+        if what != What::Note {
+            self.st.reply = None;
+        }
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -3039,6 +3034,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.st.reply = None;
         self.cover();
         match p.what {
             What::Switcher => self.clear_switch(),
@@ -3171,14 +3167,32 @@ impl App {
             notify::Event::Denied => self.st.notes_denied = true,
             notify::Event::All(v, new) => {
                 self.st.notes_denied = false;
+                let same = |old: &notify::Note| v.iter().any(|new| old.same_notification(new));
+                if self.st.reply.as_ref().is_some_and(|t| !same(&t.note)) {
+                    self.close(true);
+                }
+                if let Some(Field::Reply(id, _)) = self.st.field {
+                    if !self.st.notes.iter().any(|old| old.id == id && same(old)) {
+                        self.set_field(None);
+                    }
+                }
+                self.st.toast.take_if(|t| t.note.id != 0 && !same(&t.note));
+                if self.st.failed_note.is_some_and(|id| !self.st.notes.iter().any(|old| old.id == id && same(old))) {
+                    self.st.failed_note = None;
+                }
+                let st = &mut self.st;
+                st.drafts.retain(|field, _| match field {
+                    Field::Reply(id, _) => st.notes.iter().any(|old| old.id == *id && same(old)),
+                    _ => true,
+                });
+                for n in &v {
+                    for (i, input) in n.controls.inputs.iter().enumerate() {
+                        if !input.initial.is_empty() {
+                            st.drafts.entry(Field::Reply(n.id, i)).or_insert_with(|| TextBox::new(&input.initial));
+                        }
+                    }
+                }
                 self.st.notes = v;
-                if !new.is_empty() {
-                    self.banner.told(Instant::now());
-                }
-                // Even from an app that is muted. The banner may be a moment behind.
-                if self.st.notes.iter().any(|n| n.asks && new.contains(&n.id)) && !wins::let_banner() {
-                    self.banner.asked(Instant::now());
-                }
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
@@ -3193,7 +3207,7 @@ impl App {
     }
     /// What we show needs no banner of Windows. While we may not read it, there is only the banner.
     fn banners(&self) {
-        let off = self.st.cfg.hides_banners() && !self.st.notes_denied && !self.run.trial && !self.run.hands_off;
+        let off = smooth_core::banner::hide(&self.st.cfg, self.st.notes_denied, self.run.trial, self.run.hands_off);
         if wins::NO_BANNERS.swap(off, Relaxed) && !off {
             wins::let_banner();
         }
@@ -3210,7 +3224,8 @@ impl App {
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
         // turns into a notification.
         let text = format!("{}\n{}", n.title, n.body);
-        let again = self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
+        // 保留同文消息各自的操作和回复目标。
+        let again = n.controls.empty() && self.said.0 == text && self.said.1.elapsed() < Duration::from_secs(4);
         if again && n.tray.is_some() && self.st.toast.as_ref().is_some_and(|t| self.st.same_message(&n, &t.note)) {
             // Windows was faster, but only the program itself says who wants to know about a click.
             self.st.toast.as_mut().unwrap().note.tray = n.tray.clone();
@@ -3220,11 +3235,11 @@ impl App {
             return;
         }
         // Agents are told about by `agents`, which knows the thread. OpenCode has more to say than it writes down.
-        if [Maker::T3, Maker::Copilot].iter().any(|m| self.st.cfg.alerts.of(*m) != Agents::Off && self.st.app_by(*m).is_some_and(|a| a.id == self.st.sender(&n))) {
+        if n.controls.empty() && [Maker::T3, Maker::Copilot].iter().any(|m| self.st.cfg.alerts.of(*m) != Agents::Off && self.st.app_by(*m).is_some_and(|a| a.id == self.st.sender(&n))) {
             return;
         }
         let secs = Duration::from_secs(self.st.cfg.alerts.seconds as u64);
-        if self.st.cfg.alerts.codes {
+        if self.st.cfg.alerts.codes && n.controls.empty() {
             if let Some(d) = smooth_core::codes::find(&format!("{}\n{}", n.title, n.body)) {
                 let from = if n.title.is_empty() { n.app.clone() } else { n.title.clone() };
                 self.keep(StashKind::Code { code: d.clone(), from: from.clone() });
@@ -3238,6 +3253,7 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
+            let secs = if n.asks { secs.max(Duration::from_secs(20)) } else { secs };
             self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
             self.st.told_on = self.teller();
             self.dirty |= topic::NOTES;
@@ -3250,7 +3266,20 @@ impl App {
         if alerts.flashing && !told && !alerts.muted.iter().chain(&alerts.no_flash).any(|m| m == id) {
             let app = self.st.app_name(id);
             let body = tr("Wants your attention").into();
-            self.toast(notify::Note { id: 0, app: app.clone(), aumid: id.into(), title: app, body, at: util::now(), face: None, click: None, source: None, tray: None, asks: false });
+            self.toast(notify::Note {
+                id: 0,
+                app: app.clone(),
+                aumid: id.into(),
+                title: app,
+                body,
+                at: util::now(),
+                face: None,
+                click: None,
+                source: None,
+                tray: None,
+                controls: Default::default(),
+                asks: false,
+            });
             if let Some(t) = self.st.toast.as_mut().filter(|t| t.note.aumid == id) {
                 t.to = To::Flash;
             }
@@ -3311,6 +3340,7 @@ impl App {
             click: None,
             source: None,
             tray: None,
+            controls: Default::default(),
             asks: false,
         };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
@@ -3432,7 +3462,7 @@ impl App {
                 let id = self.st.app_of(util::process_path(tray::window_pid(hwnd)).unwrap_or_default());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, click: None, source: None, tray: icon, asks: false });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, click: None, source: None, tray: icon, controls: Default::default(), asks: false });
                 }
             }
         }

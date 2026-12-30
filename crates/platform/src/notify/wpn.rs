@@ -27,17 +27,36 @@ unsafe trait IWpnPresentationEndpoint: IUnknown {
     fn toast_report_status(&self, app: PCWSTR, id: u32, status: u32, error: HRESULT, arguments: PCWSTR) -> HRESULT;
 }
 
-/// 按原通知编号触发发送方注册的 Activated 事件。
-pub(super) fn report(note: &Note, words: &str) -> Result<()> {
+#[interface("27bdda2d-f4e6-4504-ac60-e5fa4c83f392")]
+unsafe trait IWpnPresentationEndpoint3: IUnknown {
+    fn toast_report_status_with_user_input(&self, app: PCWSTR, id: u32, status: u32, error: HRESULT, arguments: PCWSTR, input: *mut c_void) -> HRESULT;
+}
+
+fn endpoint() -> Result<IWpnPresentationEndpoint> {
     unsafe {
         let platform: IWpnPlatform = CoCreateInstance(&PLATFORM, None, CLSCTX_LOCAL_SERVER)?;
         let mut raw = std::ptr::null_mut();
         platform.create_presentation_endpoint(&mut raw).ok()?;
-        let endpoint: IWpnPresentationEndpoint = Type::from_abi(raw)?;
-        let app = HSTRING::from(&note.aumid);
-        let args = HSTRING::from(words);
-        endpoint.toast_report_status(PCWSTR(app.as_ptr()), note.id, STATUS_TOAST_ACTIVATED, HRESULT(0), PCWSTR(args.as_ptr())).ok()
+        Type::from_abi(raw)
     }
+}
+
+/// 按原通知编号触发发送方注册的 Activated 事件。
+pub(super) fn report(note: &Note, words: &str) -> Result<()> {
+    let endpoint = endpoint()?;
+    let app = HSTRING::from(&note.aumid);
+    let args = HSTRING::from(words);
+    unsafe { endpoint.toast_report_status(PCWSTR(app.as_ptr()), note.id, STATUS_TOAST_ACTIVATED, HRESULT(0), PCWSTR(args.as_ptr())).ok() }
+}
+
+/// 将操作参数和输入值一起交给原通知的接收方。
+pub(super) fn respond(note: &Note, words: &str, values: &[(String, String)]) -> Result<()> {
+    const STATUS_TOAST_COMMAND_ACTIVATED: u32 = 8;
+    let endpoint: IWpnPresentationEndpoint3 = endpoint()?.cast()?;
+    let app = HSTRING::from(&note.aumid);
+    let args = HSTRING::from(words);
+    let input = properties(values)?;
+    unsafe { endpoint.toast_report_status_with_user_input(PCWSTR(app.as_ptr()), note.id, STATUS_TOAST_COMMAND_ACTIVATED, HRESULT(0), PCWSTR(args.as_ptr()), input.as_raw()).ok() }
 }
 
 /// 按系统接口顺序声明上下文、执行和能力检查。
@@ -60,9 +79,21 @@ unsafe impl Interface for IWpnToastActivator {
 
 /// 交给系统激活器处理应用声明的正文动作，保留前后台类型。
 pub(super) fn dispatch(app: &str, words: &str, kind: &str) -> Result<bool> {
+    dispatch_input(app, words, kind, &[])
+}
+
+fn properties(values: &[(String, String)]) -> Result<PropertySet> {
+    let set = PropertySet::new()?;
+    for (k, v) in values {
+        set.Insert(&HSTRING::from(k), &windows::Foundation::PropertyValue::CreateString(&HSTRING::from(v))?)?;
+    }
+    Ok(set)
+}
+
+pub(super) fn dispatch_input(app: &str, words: &str, kind: &str, values: &[(String, String)]) -> Result<bool> {
     let (app, words, kind) = (HSTRING::from(app), HSTRING::from(words), HSTRING::from(kind));
     let context = PropertySet::new()?;
-    let input = PropertySet::new()?;
+    let input = properties(values)?;
     unsafe {
         let switch: IWpnToastActivator = RoActivateInstance(h!("Windows.Internal.Notifications.ToastActivatorSwitch"))?.cast()?;
         let table = switch.vtable();

@@ -7,7 +7,7 @@ use smooth_core::color::Color;
 use smooth_core::i18n::{pair, tr};
 use smooth_core::{rect, Rect};
 
-const W: f32 = 360.0;
+pub(super) const W: f32 = 360.0;
 /// Where the words begin, and how wide they may be.
 const X: f32 = 66.0;
 const WORDS: f32 = W - X - 18.0;
@@ -55,13 +55,20 @@ pub fn face(ui: &mut Ui, t: &Toast, r: Rect) {
 }
 
 pub fn size(st: &State, sh: &Shared) -> (f32, f32) {
-    let body = st.toast.as_ref().map_or("", |t| &t.note.body);
+    let toast = st.reply.as_ref().or(st.toast.as_ref());
+    if let Some(t) = toast.filter(|t| !t.note.controls.empty()) {
+        return (W, 62.0 + height(&t.note));
+    }
+    let body = toast.map_or("", |t| &t.note.body);
     let h = if body.is_empty() { 0.0 } else { sh.measure(body, 12.5, 400, Some(WORDS)).1.min(MOST).ceil() + 1.0 };
     (W, TOP + h + 14.0)
 }
 pub fn draw(ui: &mut Ui) {
     let (st, c, a) = (ui.st, ui.c, ui.p.area());
-    let Some(t) = &st.toast else { return };
+    let Some(t) = st.reply.as_ref().or(st.toast.as_ref()) else { return };
+    if !t.note.controls.empty() {
+        return interactive(ui, t);
+    }
     let n = &t.note;
     let (label, act) = whole(t);
     let s = ui.spot(a, &label, super::radius(st, &What::Note, (a.w, a.h)), act);
@@ -77,5 +84,105 @@ pub fn draw(ui: &mut Ui) {
     ui.icon_button(rect(a.w - 38.0, 8.0, 28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
     if let To::File(p) = &t.to {
         ui.icon_button(rect(a.w - 68.0, 8.0, 28.0, 28.0), g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()));
+    }
+}
+
+use smooth_core::toast::Action;
+use smooth_platform::notify::Note;
+
+const ROW: f32 = 39.0;
+
+/// 让单个回复按钮和输入框共用一行。
+fn inline(n: &Note) -> bool {
+    n.controls.inputs.len() == 1 && n.controls.buttons.len() == 1 && n.controls.submit(0) == Some(0)
+}
+
+pub(super) fn height(n: &Note) -> f32 {
+    if n.controls.empty() {
+        return 0.0;
+    }
+    let rows = n.controls.inputs.len() + if inline(n) { 0 } else { n.controls.buttons.len().div_ceil(2) };
+    rows as f32 * ROW + 6.0
+}
+
+pub(super) fn interactive(ui: &mut Ui, t: &Toast) {
+    let (st, c, a) = (ui.st, ui.c, ui.p.area());
+    let n = &t.note;
+    let (label, act) = whole(t);
+    ui.spot(rect(0.0, 0.0, a.w, 58.0), &label, 18.0, act).alt = about(st, n, false).unwrap_or(Act::None);
+    face(ui, t, rect(14.0, 13.0, 36.0, 36.0));
+    ui.headline(if n.title.is_empty() { &n.app } else { &n.title }, n.source.as_deref(), rect(60.0, 10.0, a.w - 104.0, 20.0), 13.5);
+    ui.text(&n.body.replace('\n', " · "), rect(60.0, 30.0, a.w - 104.0, 20.0), 12.5, 400, c.dim);
+    ui.icon_button(rect(a.w - 40.0, 15.0, 28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+    controls(ui, n, rect(14.0, 62.0, a.w - 28.0, height(n)));
+}
+
+pub(super) fn controls(ui: &mut Ui, n: &Note, mut area: Rect) {
+    let st = ui.st;
+    let busy = st.sending.contains(&n.id);
+    let inline = inline(n);
+    let button = |ui: &mut Ui, i: usize, r: Rect| {
+        let b = &n.controls.buttons[i];
+        let zh = smooth_core::i18n::language_code().starts_with("zh");
+        let text = if busy {
+            "…"
+        } else if !b.label.is_empty() {
+            b.label.as_str()
+        } else {
+            match b.action {
+                Action::Dismiss => tr("Dismiss"),
+                Action::Snooze => {
+                    if zh {
+                        "稍后提醒"
+                    } else {
+                        "Snooze"
+                    }
+                }
+                _ => {
+                    if zh {
+                        "发送"
+                    } else {
+                        "Send"
+                    }
+                }
+            }
+        };
+        let action = if busy { Act::None } else { Act::NoteAction(n.id, i) };
+        let kind = if inline && !st.draft(Field::Reply(n.id, 0)).trim().is_empty() { Kind::Primary } else { Kind::Normal };
+        let failed = st.failed_note == Some(n.id);
+        let clipped = ui.p.measure(text, 13.0, 600) > r.w - 16.0;
+        let spot = ui.button(r, None, text, kind, action);
+        if failed {
+            spot.tip = Some(pair(tr("That did not work"), tr("Try again")));
+            ui.p.stroke(r, 14.0, 1.5, ui.c.bad);
+        } else if clipped {
+            spot.tip = Some(text.to_owned());
+        }
+    };
+    for (index, input) in n.controls.inputs.iter().enumerate() {
+        let mut r = area.cut_top(ROW);
+        r.h = 32.0;
+        let f = Field::Reply(n.id, index);
+        if input.options.is_empty() {
+            if inline {
+                let b = r.cut_right((r.w * 0.3).min(100.0));
+                r.cut_right(7.0);
+                button(ui, 0, b);
+            }
+            ui.field(r, f, &input.hint, None, 13.0);
+        } else {
+            let selected = st.drafts.get(&f).map_or(input.initial.as_str(), |d| &d.text);
+            let label = input.options.iter().find(|(id, _)| id == selected).map_or(selected, |a| a.1.as_str());
+            ui.button(r, Some(g::DOWN), label, Kind::Normal, Act::NoteChoice(n.id, index)).label = pair(&input.hint, label);
+        }
+    }
+    if !inline {
+        for (row, chunk) in n.controls.buttons.chunks(2).enumerate() {
+            let mut r = area.cut_top(ROW);
+            r.h = 32.0;
+            for (i, a) in r.columns(chunk.len(), 7.0).into_iter().enumerate() {
+                button(ui, row * 2 + i, a);
+            }
+        }
     }
 }
