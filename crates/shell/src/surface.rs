@@ -32,6 +32,11 @@ pub struct Cx<'a> {
 }
 
 const TILE: f32 = 480.0;
+
+fn animate_lyric(st: &State, previous: Option<Rect>, row: Rect) -> bool {
+    previous.is_some_and(|old| (old.bottom() - row.y).abs() < 0.5) && st.moves() && !st.saving() && st.music().is_some_and(|t| st.playback(t).playing)
+}
+
 /// Where strip `i` begins and how high it is. It ends on a whole pixel, or two strips would share one,
 /// and what is translucent would show a line there.
 fn strip(i: i32, total: f32, k: f32) -> (f32, f32) {
@@ -305,7 +310,8 @@ impl Body {
                 let top = (y * k).round();
                 l.visual.SetOffset(Vector3 { X: 0.0, Y: top, Z: 0.0 })?;
                 if self.limit() > 0.0 {
-                    soft_edges(cx.gfx, l, &self.scroller.cast()?, top, self.area.h * k, self.total * k, 26.0 * k)?;
+                    let soft = if self.out.centre.is_some() && cx.st.pal.edge.is_none() { 42. } else { 26. };
+                    soft_edges(cx.gfx, l, &self.scroller.cast()?, top, self.area.h * k, self.total * k, soft * k)?;
                 }
                 kids.InsertAtBottom(&l.visual)?;
             }
@@ -332,12 +338,22 @@ impl Body {
         // 跟随列表滚动，只在当前行挂载扫色图层。
         let row = self.out.verse.as_ref().map(|(r, _, _)| px(*r, k));
         if self.verse.as_ref().map(|v| v.0) != row {
+            let previous = self.verse.as_ref().map(|v| v.0);
             if let Some((_, old)) = self.verse.take() {
                 kids.Remove(&old.visual)?;
             }
             if let Some(r) = row {
                 let v = Verse::new(cx.gfx, r)?;
                 kids.InsertAtTop(&v.visual)?;
+                // 只在连续播放换行时放大当前句，跳转时直接定位。
+                if animate_lyric(cx.st, previous, r) {
+                    let (spring, time) = cx.motion.verse();
+                    if spring.is_some() {
+                        v.visual.SetCenterPoint(Vector3 { X: if cx.st.rtl { r.w } else { 0. }, Y: r.h * 0.5, Z: 0. })?;
+                        scale(&v.visual, Some(0.86), 1., spring, Duration::ZERO)?;
+                        fade(&v.visual, Some(0.65), 1., time, Duration::ZERO)?;
+                    }
+                }
                 self.verse = Some((r, v));
             }
         }
@@ -370,7 +386,7 @@ impl Body {
         }
         self.scroll = to;
         self.paint(cx, w, false)?;
-        let spring = cx.motion.follow().filter(|_| before.is_some()).map(|s| Spring::new(s.omega * 0.6, 1.0));
+        let spring = cx.motion.verse().0.filter(|_| animate_lyric(cx.st, before, r));
         glide(&self.scroller, 0.0, -(to * cx.scale).round(), spring)?;
         self.mark(cx.scale, spring)
     }
@@ -1452,6 +1468,25 @@ fn hover_neighbors(a: Rect, r: Rect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyrics_animate_only_on_the_next_playing_line() {
+        use smooth_core::config::{Animations, Saving};
+        let mut st = crate::ui::tests::state();
+        st.cfg.look.animations = Animations::On;
+        st.cfg.look.saving = Saving::Never;
+        st.track = Some(crate::state::tests::track("cloudmusic.exe", true));
+        let row = |i: f32| rect(0., i * 40., 420., 40.);
+        assert!(animate_lyric(&st, Some(row(1.)), row(2.)));
+        assert!(!animate_lyric(&st, None, row(2.)));
+        assert!(!animate_lyric(&st, Some(row(1.)), row(3.)));
+        assert!(!animate_lyric(&st, Some(row(2.)), row(1.)));
+        st.cfg.look.saving = Saving::Always;
+        assert!(!animate_lyric(&st, Some(row(1.)), row(2.)));
+        st.cfg.look.saving = Saving::Never;
+        st.track.as_mut().unwrap().playing = false;
+        assert!(!animate_lyric(&st, Some(row(1.)), row(2.)));
+    }
 
     #[test]
     fn lyric_sweep_reuses_the_mask_on_pause_and_seek() {

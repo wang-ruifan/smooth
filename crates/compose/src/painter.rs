@@ -53,6 +53,7 @@ pub(crate) struct VerseLayout {
     x: f32,
     pub width: f32,
     pub rtl: bool,
+    feather: f32,
 }
 
 impl VerseLayout {
@@ -68,14 +69,16 @@ impl VerseLayout {
         } else {
             0.
         };
-        Ok(Self { line, x, width, rtl })
+        // 按展开歌词的字号柔化明暗交界。
+        let feather = if t.align == Align::Left { t.size * 0.36 } else { 1.8 };
+        Ok(Self { line, x, width, rtl, feather })
     }
 
     pub fn feather(&self) -> f32 {
         if self.rtl {
-            -1.8
+            -self.feather
         } else {
-            1.8
+            self.feather
         }
     }
 
