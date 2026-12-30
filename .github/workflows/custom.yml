@@ -36,13 +36,21 @@ jobs:
               $env:SMOOTH_CUSTOM_COMMIT = $env:GITHUB_SHA
               cargo build -j 2 --release --locked -p smooth-shell
               if ($LASTEXITCODE) { throw '编译失败' }
+          }
+      - name: 用本机更新流程校验版本、提交和仓库路径
+        shell: powershell
+        run: |
+          . .\custom\update.ps1 -Custom
+          Invoke-WithCargoLock {
               $env:SMOOTH_HOME = Join-Path $env:RUNNER_TEMP 'Smooth'
               Save-CustomRoot
-              $exe = 'target\release\smooth.exe'
-              $version = (Get-Content Cargo.toml | Select-String '^version = "(.+)"$').Matches.Groups[1].Value
-              if ((& $exe --version) -cne "Smooth $version" -or
-                  (& $exe --custom-commit) -cne $env:GITHUB_SHA -or
-                  (& $exe --custom-root) -ne $root) { throw '定制版信息不匹配' }
+              [IO.Directory]::CreateDirectory($sync) | Out-Null
+              Copy-Item -LiteralPath 'target\release\smooth.exe' -Destination "$sync\candidate.exe"
+              $version = Get-SourceVersion $env:GITHUB_SHA
+              if (!(Test-CandidateIdentity $version $env:GITHUB_SHA)) {
+                  Get-Content -LiteralPath $log -Tail 8
+                  throw '定制版信息不匹配'
+              }
           }
       - uses: actions/upload-artifact@v7
         with:

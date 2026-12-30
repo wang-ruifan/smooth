@@ -100,6 +100,7 @@
   { "feature": "custom 自动更新", "file": "custom/test-update.ps1", "contains": "function Test-IsolatedCustomUpdate" },
   { "feature": "custom 自动更新", "file": ".github/workflows/custom.yml", "contains": "branches: [custom]" },
   { "feature": "custom 自动更新", "file": ".github/workflows/custom.yml", "contains": "$env:SMOOTH_CUSTOM_COMMIT = $env:GITHUB_SHA" },
+  { "feature": "custom 自动更新", "file": ".github/workflows/custom.yml", "contains": "Test-CandidateIdentity $version $env:GITHUB_SHA" },
   { "feature": "custom 自动更新", "file": "custom/test-update.ps1", "contains": "function Test-CloudUpdate" },
   { "feature": "custom 自动更新", "file": "custom/update.ps1", "contains": "Receive-CustomCandidate $result" },
   { "feature": "custom 自动更新", "file": "crates/shell/src/update/custom.rs", "contains": "cloud_build_uses_only_a_registered_local_checkout" },
