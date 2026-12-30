@@ -144,11 +144,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" | "bar-maximised" => return Some(vec![]),
-        "memory-cpu" => {
-            st.stats.mem_used = st.stats.mem_total * 4 / 5;
-            st.stats.cpu = 0.58;
-            st.memory = [0.61, 0.61, 0.62, 0.62, 0.62, 0.66, 0.66, 0.68, 0.68, 0.68, 0.72, 0.75, 0.75, 0.78, 0.79, 0.8].into();
-            st.cpu = [0.21, 0.18, 0.26, 0.24, 0.25, 0.2, 0.86, 0.47, 0.31, 0.51, 0.45, 0.57, 0.33, 0.27, 0.45, 0.58].into();
+        "memory-cpu" | "memory-cpu-alerts" => {
+            let (memory, cpu) = if name == "memory-cpu-alerts" { (86, 0.96) } else { (80, 0.58) };
+            st.stats.mem_used = st.stats.mem_total * memory / 100;
+            st.stats.cpu = cpu;
+            st.memory = [0.61, 0.61, 0.62, 0.62, 0.62, 0.66, 0.66, 0.68, 0.68, 0.68, 0.72, 0.75, 0.75, 0.78, 0.79, memory as f32 / 100.0].into();
+            st.cpu = [0.21, 0.18, 0.26, 0.24, 0.25, 0.2, 0.86, 0.47, 0.31, 0.51, 0.45, 0.57, 0.33, 0.27, 0.45, cpu].into();
             What::Island(Island::Memory)
         }
         "homepod" | "homepod-pair" | "homepod-apps" | "homepod-speakers" | "homepod-pick" | "homepod-bar" | "homepod-bar-pc" | "homepod-quick" | "homepod-sound" | "homepod-quick-pc" | "homepod-offline" | "homepod-idle" => {

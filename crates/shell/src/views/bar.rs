@@ -698,16 +698,16 @@ fn meter_columns(mut row: Rect, numbers: f32, reserve: f32, units: f32, paired: 
     [icon, value, unit, row.inset(0.0, 3.5)]
 }
 
-/// 分别按内存和 CPU 的当前占用率应用警戒色。
-fn paired_colors(c: &Palette, loads: [f32; 2]) -> [Color; 2] {
-    let normal = if c.edge.is_some() {
+/// 固定图标和曲线颜色，仅按各行占用率调整数字颜色。
+fn paired_colors(c: &Palette, loads: [f32; 2]) -> ([Color; 2], [Color; 2]) {
+    let marks = if c.edge.is_some() {
         [c.text; 2]
     } else if c.dark {
         [rgb(0x74dfed), rgb(0xffac85)]
     } else {
         [rgb(0x076e81), rgb(0xab4a19)]
     };
-    std::array::from_fn(|i| load_tint(c, loads[i], normal[i]))
+    (marks, loads.map(|v| load_tint(c, v, c.text)))
 }
 
 /// 按固定的 0 到 100% 刻度取最近的占用率。
@@ -728,12 +728,12 @@ fn meter_rows(f: &mut Flow, st: &State, paired: bool) {
     const MIN_PLOT: f32 = 34.0;
     let (c, bar) = (f.c, &st.cfg.bar);
     let loads = [part(st.stats.mem_used, st.stats.mem_total), st.stats.cpu];
-    let colors = if paired { paired_colors(&c, loads) } else { [c.good, c.accent] };
+    let (marks, digits) = if paired { paired_colors(&c, loads) } else { ([c.good, c.accent], [c.text; 2]) };
     if f.down {
         for (i, v) in loads.into_iter().enumerate() {
             f.gap(if i == 0 { 1.0 } else { 4.0 });
-            f.add(14.0, |ui, r| ui.p.icon(LOAD_ICONS[i], r, 12.0, colors[i]));
-            f.text(&percent(v), 10.0, 400, c.text);
+            f.add(14.0, |ui, r| ui.p.icon(LOAD_ICONS[i], r, 12.0, marks[i]));
+            f.text(&percent(v), 10.0, 400, digits[i]);
         }
         return;
     }
@@ -757,7 +757,7 @@ fn meter_rows(f: &mut Flow, st: &State, paired: bool) {
     let full = bar.meters == Meters::Full;
     f.add(11.0 + reserve + 2.0 + unit_reserve + if full { MIN_PLOT + TRAFFIC_GAP } else { 0.0 }, |ui, r| {
         let curves = full.then(|| if paired { load_curves(st) } else { traffic_curves(st) });
-        for (i, col) in colors.into_iter().enumerate() {
+        for (i, col) in marks.into_iter().enumerate() {
             let (v, unit) = parts[i];
             let row = r.center(r.w, 16.0).offset(0.0, if i == 0 { -8.0 } else { 8.0 });
             let [icon, value, label, plot] = meter_columns(row, numbers, reserve, units, paired);
@@ -766,7 +766,7 @@ fn meter_rows(f: &mut Flow, st: &State, paired: bool) {
             } else {
                 ui.center(["↑", "↓"][i], icon, 13.0, 600, col);
             }
-            ui.right(v, value, 12.5, 600, c.text);
+            ui.right(v, value, 12.5, 600, digits[i]);
             ui.text(unit, label, 10.5, 400, c.dim);
             if let Some(curves) = &curves {
                 let points = &curves[i];
@@ -2035,12 +2035,14 @@ mod tests {
         assert_ne!(was[1].2, now[1].2);
         for dark in [false, true] {
             let c = Palette::new(dark, rgb(0x507afa), 0.8);
-            let normal = paired_colors(&c, [0.8, 0.8]);
-            assert_ne!(normal[0], normal[1]);
-            assert!(normal.iter().all(|v| ![c.good, c.accent, c.warn, c.bad].contains(v)));
-            assert_eq!(paired_colors(&c, [0.801, 0.6]), [c.warn, normal[1]]);
-            assert_eq!(paired_colors(&c, [0.5, 0.92]), [normal[0], c.warn]);
-            assert_eq!(paired_colors(&c, [0.93, 0.921]), [c.bad, c.bad]);
+            let (marks, digits) = paired_colors(&c, [0.8, 0.8]);
+            assert_ne!(marks[0], marks[1]);
+            assert!(marks.iter().all(|v| ![c.good, c.accent, c.warn, c.bad].contains(v)));
+            assert_eq!(digits, [c.text; 2]);
+            assert_eq!(paired_colors(&c, [0.801, 0.6]), (marks, [c.warn, c.text]));
+            assert_eq!(paired_colors(&c, [0.5, 0.92]), (marks, [c.text, c.warn]));
+            assert_eq!(paired_colors(&c, [0.86, 0.96]), (marks, [c.warn, c.bad]));
+            assert_eq!(paired_colors(&c, [0.93, 0.921]), (marks, [c.bad; 2]));
         }
     }
 
