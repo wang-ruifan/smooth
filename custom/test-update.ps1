@@ -13,6 +13,7 @@ function Assert-Stopped([scriptblock]$Action, [string]$Reason) {
 function Get-ReleaseTag { return $releaseTag }
 function Get-FileHash { throw '当前环境没有 Get-FileHash。' }
 function Build-Candidate([string]$Commit) {
+    if ($duringBuild) { & $duringBuild }
     if ($failBuild) { throw '模拟构建失败' }
     if ((Read-Work write-tree) -ne (Read-Work rev-parse "$($Commit)^{tree}")) {
         throw '候选提交与构建内容不一致。'
@@ -96,6 +97,47 @@ function Complete-TestReview([string]$Choices) {
     } finally { $env:CODEX_THREAD_ID = $saved }
 }
 
+# 验证编译中开始编辑、暂存后继续编辑和同名新文件都不影响安装。
+function Test-IsolatedCustomUpdate {
+    $original = $root
+    $initial = $RunningCommit
+    $target = $ExpectedCommit
+    $root = Join-Path $fixture 'editing'
+    $sync = Join-Path $root 'out\sync'
+    $work = Join-Path $sync 'custom-work'
+    Invoke-Tool git clone --branch custom $original $root | Out-Null
+    [IO.Directory]::CreateDirectory($sync) | Out-Null
+    $log = Join-Path $sync 'update.log'
+    Read-Git remote set-url origin $remote | Out-Null
+    $duringBuild = { Set-Content "$root\feature.txt" 'local' -Encoding ascii }
+    Invoke-Sync
+    if ((Read-Git rev-parse HEAD) -ne $RunningCommit -or (Get-Content "$root\feature.txt") -cne 'local' -or
+        (Get-Content "$sync\candidate.exe") -ne $ExpectedCommit) { throw '编译中开始编辑时未隔离安装。' }
+
+    $duringBuild = $null
+    Set-Content "$root\Cargo.toml" 'staged' -Encoding ascii
+    Read-Git add Cargo.toml | Out-Null
+    Set-Content "$root\Cargo.toml" 'editing' -Encoding ascii
+    Set-Content "$root\custom\checks.json" '{' -Encoding ascii
+    $index = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$root\.git\index"))
+    Assert-Stopped { $Custom = $false; Invoke-Sync } '未提交'
+    $Rebuild = $true
+    $failBuild = $true
+    Assert-Stopped { Invoke-Sync } '模拟构建失败'
+    $failBuild = $false
+    $reply = @(Invoke-Sync 6>&1 | ForEach-Object { "$_" })
+    if ($reply -cnotcontains "CANDIDATE 1.0.0 $ExpectedCommit" -or $reply -cnotcontains "READY $(Get-CandidateHash)" -or
+        (Get-Content "$sync\candidate.exe") -ne $ExpectedCommit -or (Test-Path $work)) { throw '未返回隔离构建的安装包。' }
+    $ExpectedCommit = $RunningCommit = $null
+    $Rebuild = $false
+    Invoke-Sync
+    if ((Get-Content "$root\out\custom\smooth.exe") -ne $target) { throw '命令行未安装远端提交。' }
+    if ((Read-Git branch --show-current) -cne 'custom' -or (Read-Git rev-parse HEAD) -ne $initial -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes("$root\.git\index")) -cne $index -or
+        (Get-Content "$root\Cargo.toml") -cne 'editing' -or (Get-Content "$root\feature.txt") -cne 'local' -or
+        (Get-Content "$root\custom\checks.json") -cne '{') { throw '隔离安装改动了主分支、暂存区或工作文件。' }
+}
+
 function Test-CustomUpdate {
     $calls = @{ opens = 0 }
     $releaseTag = 'v1.1.0'
@@ -133,6 +175,7 @@ function Test-CustomUpdate {
     $ExpectedCommit = $RunningCommit
     Assert-Stopped { Invoke-Sync } '远端 custom 已变化'
     $ExpectedCommit = Invoke-RemoteGit rev-parse HEAD
+    Test-IsolatedCustomUpdate
     $failBuild = $true
     Assert-Stopped { Invoke-Sync } '模拟构建失败'
     if ((Read-Git rev-parse HEAD) -ne $RunningCommit -or (Test-Path $work)) { throw '构建失败后没有保留原分支或清理隔离目录。' }
@@ -145,7 +188,7 @@ function Test-CustomUpdate {
     $RunningCommit = $ExpectedCommit
     Assert-Stopped { Invoke-Sync } '没有可从当前程序快进'
     Set-Content "$root\local.txt" 'local' -Encoding ascii
-    Assert-Stopped { Invoke-Sync } '未提交'
+    Assert-Stopped { Invoke-Sync } '没有可从当前程序快进'
     Read-Git add local.txt | Out-Null
     Read-Git commit -m local | Out-Null
     $localHead = Read-Git rev-parse HEAD

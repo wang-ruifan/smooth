@@ -68,17 +68,17 @@ function Invoke-Tool {
 function Read-Git { Invoke-Tool git -C $root @args }
 function Read-Work { Invoke-Tool git -C $work @args }
 
-function Assert-Checkout([string]$Commit) {
+function Assert-Checkout([string]$Commit, [switch]$AllowChanges) {
     if ((Read-Git branch --show-current) -cne 'custom' -or (Read-Git rev-parse HEAD) -ne $Commit) {
         throw '请切回 custom 分支，确认提交后重试。'
-    }
-    if (Read-Git status --porcelain --untracked-files=normal) {
-        throw '有未提交的修改，请先在 custom 提交需要保留的文件。'
     }
     $gitDir = Read-Git rev-parse --absolute-git-dir
     foreach ($state in 'MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-apply','rebase-merge','sequencer') {
         if (Test-Path -LiteralPath (Join-Path $gitDir $state)) { throw '请先完成正在进行的 Git 操作。' }
     }
+    $changed = [bool](Read-Git --no-optional-locks status --porcelain --untracked-files=normal)
+    if ($AllowChanges) { return $changed }
+    if ($changed) { throw '有未提交的修改，请先在 custom 提交需要保留的文件。' }
 }
 
 function Assert-Origin([switch]$Push) {
@@ -91,7 +91,7 @@ function Assert-Origin([switch]$Push) {
 # 只允许个人分支从本地源码和运行中的版本向前更新。
 function Get-CustomTarget([string]$Base) {
     Assert-Origin
-    Read-Git fetch --no-tags --no-recurse-submodules origin 'refs/heads/custom:refs/remotes/origin/custom' | Out-Null
+    Read-Git fetch --no-write-fetch-head --no-tags --no-recurse-submodules origin 'refs/heads/custom:refs/remotes/origin/custom' | Out-Null
     $tip = Read-Git rev-parse --verify 'refs/remotes/origin/custom^{commit}'
     if ($ExpectedCommit -and $tip -cne $ExpectedCommit) { throw '远端 custom 已变化，请重新检查更新。' }
     if ((Read-Git merge-base $Base $tip) -cne $Base) { throw '本地 custom 有独立提交，请先同步分支。' }
@@ -130,9 +130,16 @@ function Enable-Toolchain {
 }
 
 function Test-Features([string[]]$Approved) {
-    $rules = Get-Content -LiteralPath "$root\custom\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-    if (!$Custom) {
-        $next = Get-Content -LiteralPath "$work\custom\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    $next = Get-Content -LiteralPath "$work\custom\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($Custom) {
+        # 校验两个提交中的保护规则，跳过主目录正在编辑的清单。
+        $rules = @($next)
+        if ($base -ne $source) {
+            $previous = (Read-Git show "${base}:custom/checks.json") -join "`n" | ConvertFrom-Json
+            if ($previous) { $rules += $previous }
+        }
+    } else {
+        $rules = Get-Content -LiteralPath "$root\custom\checks.json" -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach ($name in $Approved) {
             $old = @($rules | Where-Object { $_.feature -ceq $name })
             $new = @($next | Where-Object { $_.feature -ceq $name } | Select-Object -Unique -Property file,contains)
@@ -225,7 +232,7 @@ function Build-Candidate([string]$Commit) {
 
 function Invoke-Sync([string]$Resume) {
     $base = Read-Git rev-parse HEAD
-    Assert-Checkout $base
+    $installOnly = Assert-Checkout $base -AllowChanges:$Custom
     $localVersion = Get-SourceVersion $base
     $source = $base
     $inApp = $ExpectedTag -or $ExpectedCommit
@@ -325,7 +332,9 @@ function Invoke-Sync([string]$Resume) {
             (Read-Work write-tree) -ne $tree -or (Read-Work diff --name-only) -or (Read-Work ls-files --others --exclude-standard)) {
             throw '构建期间隔离目录已变化，请检查后重试。'
         }
-        Assert-Checkout $base
+        # 保留更新开始前和编译期间的本地编辑。
+        $changed = Assert-Checkout $base -AllowChanges:$Custom
+        $installOnly = $installOnly -or $changed
         if ($merge -and ((Read-Work rev-parse --verify MERGE_HEAD) -ne $target -or (Read-Work rev-parse "$($result)^{tree}") -ne $tree -or
             (Read-Work rev-parse "$($result)^1") -ne $base -or (Read-Work rev-parse "$($result)^2") -ne $target)) {
             throw '合并提交与验证结果不一致。'
@@ -338,7 +347,9 @@ function Invoke-Sync([string]$Resume) {
             Show-Step 88 '验证完成，合并到 custom'
             Read-Work checkout --detach $result | Out-Null
         }
-        if ($result -ne $base) {
+        if ($installOnly) {
+            Show-Step 90 '已在隔离目录验证定制版，保留主工作区和暂存区'
+        } elseif ($result -ne $base) {
             Assert-Checkout $base
             Read-Git merge --ff-only $result | Out-Null
         }
@@ -349,7 +360,7 @@ function Invoke-Sync([string]$Resume) {
         }
     }
     if (!$Custom) { Read-Git worktree remove $work | Out-Null }
-    Assert-Checkout $result
+    if (!$installOnly) { Assert-Checkout $result }
     if (!$Custom) { Publish-Custom $result }
     if (!$inApp) {
         $folder = "$root\out\custom"

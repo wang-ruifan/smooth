@@ -81,6 +81,8 @@
   { "feature": "定制版更新", "file": "crates/shell/src/update/custom.rs", "contains": "SMOOTH_CUSTOM_ROOT" },
   { "feature": "custom 自动更新", "file": "crates/shell/src/update/custom.rs", "contains": "custom_follows_new_commits_and_skips_rolled_back_builds" },
   { "feature": "custom 自动更新", "file": "crates/shell/src/update/custom.rs", "contains": "custom_accepts_the_same_version_only_for_the_requested_commit" },
+  { "feature": "custom 自动更新", "file": "crates/shell/src/update/custom.rs", "contains": "custom_checks_continue_with_local_edits" },
+  { "feature": "custom 自动更新", "file": "custom/test-update.ps1", "contains": "function Test-IsolatedCustomUpdate" },
   { "feature": "custom 自动更新", "file": "crates/shell/src/app.rs", "contains": "Tick::CustomUpdate => self.look_for_custom()" },
   { "feature": "custom 自动更新", "file": "crates/shell/src/app.rs", "contains": "crate::update::sync_custom(&self.link" },
   { "feature": "定制版更新", "file": "crates/shell/src/main.rs", "contains": "--custom-root" },

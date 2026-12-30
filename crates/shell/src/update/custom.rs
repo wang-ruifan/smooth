@@ -37,27 +37,22 @@ fn updater() -> Command {
     c
 }
 
-/// 仅在干净的 custom 分支上自动执行更新脚本。
-fn clean_checkout() -> bool {
-    if source_root().join("out/sync/work").exists() {
+/// 允许在编辑 custom 时检查更新，避开正在合并的正式版。
+fn can_check_custom(root: &Path) -> bool {
+    if root.join("out/sync/work").exists() {
         return false;
     }
-    let status = Command::new("git")
-        .current_dir(source_root())
-        .args(["--no-optional-locks", "status", "--porcelain", "--branch", "--untracked-files=normal"])
+    Command::new("git")
+        .current_dir(root)
+        .args(["branch", "--show-current"])
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0)
-        .output();
-    status.is_ok_and(|out| {
-        let text = String::from_utf8_lossy(&out.stdout);
-        let mut lines = text.lines();
-        let branch = lines.next().unwrap_or_default();
-        out.status.success() && (branch == "## custom" || branch.starts_with("## custom...")) && lines.next().is_none()
-    })
+        .output()
+        .is_ok_and(|out| out.status.success() && out.stdout.trim_ascii_end() == b"custom")
 }
 
 pub fn remote_commit() -> Option<String> {
-    if !clean_checkout() {
+    if !can_check_custom(source_root()) {
         return None;
     }
     let out = updater().args(["-Custom", "-Check"]).output().ok()?;
@@ -93,9 +88,6 @@ pub fn build(link: &Link, version: Version) -> Result<Candidate, String> {
 
 pub fn build_commit(link: &Link, commit: &str) -> Result<Candidate, String> {
     let running = revision().ok_or("当前程序缺少定制提交号。")?;
-    if !clean_checkout() {
-        return Err("请切回 custom 并提交当前改动。".into());
-    }
     run(link, updater().args(["-Custom", "-ExpectedCommit", commit, "-RunningCommit", running]), None, Some(commit))
 }
 
@@ -159,6 +151,25 @@ mod tests {
     fn custom_updater_uses_the_primary_checkout() {
         assert!(source_root().join("custom/update.ps1").is_file());
         assert!(source_root().join("CUSTOM.md").is_file());
+    }
+
+    #[test]
+    fn custom_checks_continue_with_local_edits() {
+        let root = std::env::temp_dir().join(format!("smooth-custom-check-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let git = |args: &[&str]| assert!(Command::new("git").current_dir(&root).args(args).output().unwrap().status.success());
+        git(&["init", "-b", "custom"]);
+        std::fs::write(root.join("tracked"), "staged").unwrap();
+        git(&["add", "tracked"]);
+        std::fs::write(root.join("tracked"), "editing").unwrap();
+        std::fs::write(root.join("new"), "untracked").unwrap();
+        assert!(can_check_custom(&root));
+        std::fs::create_dir_all(root.join("out/sync/work")).unwrap();
+        assert!(!can_check_custom(&root));
+        std::fs::remove_dir(root.join("out/sync/work")).unwrap();
+        git(&["symbolic-ref", "HEAD", "refs/heads/other"]);
+        assert!(!can_check_custom(&root));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
