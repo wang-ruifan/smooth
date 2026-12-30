@@ -127,16 +127,19 @@ impl Loopback {
                 }
                 self.capture.ReleaseBuffer(frames)?;
                 if self.quiet {
-                    let packet = &mut self.scratch[start..];
-                    let peak = packet.iter().flatten().fold(0_f32, |v, x| v.max(x.abs()));
-                    let gain = local::gain(true, confirmed, peak);
-                    for value in packet.iter_mut().flatten() {
-                        *value *= gain;
-                    }
+                    restore_packet(&mut self.scratch[start..], confirmed);
                 }
             }
         }
         Ok(&self.scratch)
+    }
+}
+
+fn restore_packet(packet: &mut [Frame], confirmed: bool) {
+    let peak = packet.iter().flatten().fold(0_f32, |v, x| v.max(x.abs()));
+    let gain = local::gain(true, confirmed, peak);
+    for value in packet.iter_mut().flatten() {
+        *value *= gain;
     }
 }
 
@@ -224,6 +227,7 @@ struct Recorder {
     device: IMMDevice,
     id: String,
     sources: BTreeMap<u32, Loopback>,
+    apps: BTreeMap<u32, Vec<String>>,
     local: Local,
     inputs: Arc<Mutex<Inputs>>,
 }
@@ -233,7 +237,7 @@ impl Recorder {
         let device = unsafe { audio::enumerator()?.GetDefaultAudioEndpoint(eRender, eMultimedia)? };
         let id = take(unsafe { device.GetId()? });
         let local = Local::new(&id);
-        let mut this = Self { device, id, sources: BTreeMap::new(), local, inputs };
+        let mut this = Self { device, id, sources: BTreeMap::new(), apps: BTreeMap::new(), local, inputs };
         if cfg.routed() {
             this.route(cfg)?;
         } else {
@@ -258,11 +262,12 @@ impl Recorder {
             let pid = unsafe { c.GetProcessId()? };
             let Some((root, route)) = session_route(pid, &exe, &tree, cfg) else { continue };
             plans.insert(root, route);
-            active.push((root, local::session_id(&c)?, v));
+            active.push((root, local::session_id(&c)?, v, exe));
         }
         let mut held = BTreeMap::new();
         let mut needed = BTreeMap::new();
-        for (root, id, v) in active {
+        self.apps.clear();
+        for (root, id, v, exe) in active {
             let outer = owner(root, &tree, &plans);
             let route = &plans[&outer];
             let ids = cfg.destinations(route);
@@ -276,6 +281,7 @@ impl Recorder {
             if quiet {
                 held.insert(id, (outer, v));
             }
+            self.apps.entry(outer).or_default().push(super::app_key(&exe));
             needed.insert(outer, (quiet, ids));
         }
         self.sources.retain(|pid, _| needed.contains_key(pid));
@@ -297,6 +303,9 @@ impl Recorder {
             let samples = capture.read(confirmed)?;
             if samples.is_empty() {
                 continue;
+            }
+            if let Some(apps) = self.apps.get(&pid) {
+                audio::routed_samples(apps, samples, RATE);
             }
             let mut inputs = self.inputs.lock().map_err(|_| Failure::Capture)?;
             if let Some(source) = inputs.get_mut(&pid) {
@@ -418,6 +427,35 @@ mod tests {
         assert!(!plans.contains_key(&recorder));
         assert!(cfg.destinations(&plans[&1]).is_empty());
         assert_eq!(cfg.destinations(&plans[&3]), cfg.selected);
+    }
+
+    #[test]
+    fn routed_spectrum_moves_after_restoring_the_quiet_session() {
+        let (tx, rx) = mpsc::channel();
+        let apps = [super::super::app_key(r"C:\Apps\CloudMusic.exe")];
+        let mut packet: Vec<_> = (0..1500).map(|i| [(std::f32::consts::TAU * 700. * i as f32 / RATE as f32).sin() * 0.000005; 2]).collect();
+        audio::listen(
+            audio::LevelSource::HomePod("cloudmusic.exe".into()),
+            Arc::new(move |v| {
+                let _ = tx.send(v);
+            }),
+        );
+        let read = |samples: &[Frame]| {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_secs(2) {
+                audio::routed_samples(&apps, samples, RATE);
+                if let Ok(v) = rx.recv_timeout(Duration::from_millis(20)) {
+                    return Some(v);
+                }
+            }
+            None
+        };
+        let quiet = read(&packet);
+        restore_packet(&mut packet, true);
+        let restored = read(&packet);
+        audio::stop_listening();
+        assert_eq!(quiet, Some([0.; audio::BANDS]));
+        assert!(restored.unwrap()[2] > 0.5);
     }
 
     #[test]

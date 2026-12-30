@@ -370,7 +370,7 @@ pub struct App {
     /// How often the computer was measured since the numbers came into view.
     looks: u32,
     /// The player whose sound moves the bars.
-    listening: Option<String>,
+    listening: Option<audio::LevelSource>,
     /// Whether the volume of single programs can be seen.
     mixing: bool,
     /// Songs whose words were asked for, `None` until there is an answer.
@@ -976,11 +976,11 @@ impl App {
         let wave = self.st.keys.is_some() || self.screens.iter().any(|s| s.has_wave());
         let dance = self.visible && !self.motion.reduced && !self.st.saving() && wave;
         self.st.spectrum.sync(clock.as_ref().filter(|_| dance), Instant::now());
-        let player = self.st.track.as_ref().filter(|_| dance && playing).map(|t| t.app.clone());
+        let player = self.st.track.as_ref().filter(|_| dance && playing).map(|t| self.st.spectrum_source(t));
         if player != self.listening {
             self.listening = player.clone();
-            if let Some(app) = player {
-                audio::listen(app, self.link.post(|v| Msg::Levels(Instant::now(), v)));
+            if let Some(source) = player {
+                audio::listen(source, self.link.post(|v| Msg::Levels(Instant::now(), v)));
             } else {
                 audio::stop_listening();
             }

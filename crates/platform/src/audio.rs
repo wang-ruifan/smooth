@@ -5,6 +5,7 @@ use crate::Post;
 use smooth_core::hush::{out, Hush};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::Mutex;
 use std::time::Duration;
 use windows::core::*;
 use windows::Win32::Devices::Properties::DEVPKEY_Device_FriendlyName;
@@ -435,13 +436,23 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
 }
 pub const BANDS: usize = 5;
 static LISTENING: AtomicU32 = AtomicU32::new(0);
+static ROUTED: Mutex<Option<Routed>> = Mutex::new(None);
 
-/// Listen to what `app` plays and report how much each band moves, about 30 times a second. `app` is the name the
-/// player has in the media controls.
-/// Only the levels leave this function; the sound itself is thrown away.
-pub fn listen(app: String, post: Post<[f32; BANDS]>) {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LevelSource {
+    Output(String),
+    HomePod(String),
+}
+
+/// 每秒回传约 30 次频谱高度，只保留最近一帧分析所需的采样。
+pub fn listen(source: LevelSource, post: Post<[f32; BANDS]>) {
     let me = LISTENING.fetch_add(1, Relaxed) + 1;
+    *ROUTED.lock().unwrap() = match &source {
+        LevelSource::Output(_) => None,
+        LevelSource::HomePod(exe) => Some(Routed::new(exe)),
+    };
     crate::util::thread("levels", move || {
+        let LevelSource::Output(app) = source else { return listen_routed(me, post) };
         let mut flat = true;
         while LISTENING.load(Relaxed) == me {
             // The output may change or vanish; start over with whatever is there.
@@ -459,6 +470,68 @@ pub fn listen(app: String, post: Post<[f32; BANDS]>) {
 }
 pub fn stop_listening() {
     LISTENING.fetch_add(1, Relaxed);
+    *ROUTED.lock().unwrap() = None;
+}
+
+struct Routed {
+    exe: String,
+    ring: [f32; N],
+    at: usize,
+    rate: Option<f32>,
+}
+
+impl Routed {
+    fn new(exe: &str) -> Self {
+        Self { exe: crate::homepod::app_key(exe), ring: [0.; N], at: 0, rate: None }
+    }
+
+    fn push(&mut self, apps: &[String], samples: &[[f32; 2]], rate: usize) {
+        let matches = |path: &String| {
+            let name = path.rsplit('\\').next().unwrap_or(path);
+            path == &self.exe || name == self.exe || name.trim_end_matches(".exe") == self.exe
+        };
+        if !apps.iter().any(matches) {
+            return;
+        }
+        for &[left, right] in samples {
+            self.ring[self.at] = (left + right) * 0.5;
+            self.at = (self.at + 1) % N;
+        }
+        self.rate = Some(rate as f32);
+    }
+
+    fn take(&mut self) -> Option<([f32; N], usize, f32)> {
+        self.rate.take().map(|rate| (self.ring, self.at, rate))
+    }
+}
+
+/// 读取分流后恢复音量的采样，频谱线程忙时跳过，避免阻塞投放。
+pub(crate) fn routed_samples(apps: &[String], samples: &[[f32; 2]], rate: usize) {
+    if let Ok(mut tap) = ROUTED.try_lock() {
+        if let Some(meter) = tap.as_mut() {
+            meter.push(apps, samples, rate);
+        }
+    }
+}
+
+fn listen_routed(me: u32, post: Post<[f32; BANDS]>) {
+    let mut dance = Dance::default();
+    loop {
+        std::thread::sleep(Duration::from_millis(33));
+        let frame = {
+            let mut tap = ROUTED.lock().unwrap();
+            if LISTENING.load(Relaxed) != me {
+                return;
+            }
+            tap.as_mut().and_then(Routed::take)
+        };
+        let db = frame.map_or([SILENCE; BANDS], |(ring, at, rate)| bands(&ring, at, rate));
+        if let Some(levels) = dance.step(db) {
+            if LISTENING.load(Relaxed) == me {
+                post(levels);
+            }
+        }
+    }
 }
 
 /// The output that `app` plays on. Many players hide behind a name that says nothing, and then it is the usual output,
@@ -648,6 +721,27 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn routed_spectrum_only_uses_fresh_samples_from_the_player() {
+        let apps = [r"c:\music\cloudmusic.exe".to_owned()];
+        let tone: Vec<_> = (0..N + 200).map(|i| [(std::f32::consts::TAU * 700. * i as f32 / 44100.).sin() * 0.5; 2]).collect();
+        for exe in ["cloudmusic.exe", "CloudMusic", "C:/Music/CloudMusic.exe"] {
+            let mut meter = Routed::new(exe);
+            meter.push(&[r"c:\edge\msedge.exe".into()], &tone, 44100);
+            assert!(meter.take().is_none());
+            for chunk in tone.chunks(441) {
+                meter.push(&apps, chunk, 44100);
+            }
+            let (ring, at, rate) = meter.take().unwrap();
+            let levels = Dance::default().step(bands(&ring, at, rate)).unwrap();
+            assert!(levels[2] > 0.5);
+            assert!(meter.take().is_none());
+        }
+        let mut other = Routed::new(r"D:\Apps\cloudmusic.exe");
+        other.push(&apps, &tone, 44100);
+        assert!(other.take().is_none());
+    }
+
     #[test]
     fn a_tone_lights_up_its_band() {
         for (hz, band) in [(90.0, 0), (250.0, 1), (700.0, 2), (2000.0, 3), (6000.0, 4)] {

@@ -1,5 +1,6 @@
 //! 按音箱出声时间显示进度和歌词，保留播放器原始时间用于控制。
 use super::State;
+use smooth_platform::audio::LevelSource;
 use smooth_platform::media::Track;
 use std::time::{Duration, Instant};
 
@@ -53,14 +54,28 @@ impl State {
         smooth_core::tasks::media_audio(source, paths, programs, app.map_or("", |a| a.place.trim_end_matches('\\')))
     }
 
-    fn music_delay(&self, t: &Track) -> Duration {
+    fn music_exe<'a>(&'a self, t: &'a Track) -> &'a str {
         let pod = &self.homepod;
         if !pod.streaming() || pod.cfg.apps.is_empty() {
-            return pod.music_delay(&t.app);
+            return &t.app;
         }
         let source = t.audio_source();
-        let exe = self.media_exe(source, self.sound.sessions.iter().map(|s| s.exe.as_str())).or_else(|| self.media_exe(source, pod.cfg.apps.keys().map(String::as_str))).unwrap_or(source);
-        pod.music_delay(exe)
+        self.media_exe(source, self.sound.sessions.iter().map(|s| s.exe.as_str())).or_else(|| self.media_exe(source, pod.cfg.apps.keys().map(String::as_str))).unwrap_or(source)
+    }
+
+    fn music_delay(&self, t: &Track) -> Duration {
+        self.homepod.music_delay(self.music_exe(t))
+    }
+
+    pub fn spectrum_source(&self, t: &Track) -> LevelSource {
+        let pod = &self.homepod;
+        if pod.streaming() && pod.cfg.routed() {
+            let exe = self.music_exe(t);
+            if !pod.cfg.destinations(&pod.cfg.route(exe)).is_empty() {
+                return LevelSource::HomePod(exe.into());
+            }
+        }
+        LevelSource::Output(t.app.clone())
     }
 
     pub fn set_track(&mut self, next: Option<Track>) {
@@ -204,6 +219,28 @@ mod tests {
     fn sync_spectrum(st: &mut State, now: Instant) {
         let clock = at(st, now);
         st.spectrum.sync(Some(&clock), now);
+    }
+
+    #[test]
+    fn spectrum_follows_the_homepod_player_even_with_zero_delay() {
+        let mut st = music();
+        let song = track("NetEase.CloudMusic", true);
+        let output = LevelSource::Output(song.app.clone());
+        assert_eq!(st.spectrum_source(&song), output);
+        st.homepod.cfg.apps.insert("msedge.exe".into(), Route::Computer);
+        assert_eq!(st.spectrum_source(&song), LevelSource::HomePod("cloudmusic.exe".into()));
+        assert_eq!(st.spectrum_source(&track("msedge.exe", true)), LevelSource::Output("msedge.exe".into()));
+        let exe = r"C:\Music\cloudmusic.exe";
+        st.sound.sessions.push(smooth_platform::audio::Session { exe: exe.into(), volume: 1., muted: false, playing: true });
+        assert_eq!(st.music_delay(&song).as_millis(), 567);
+        st.homepod.cfg.music_offset_ms = -1000;
+        assert!(st.music_delay(&song).is_zero());
+        assert_eq!(st.spectrum_source(&song), LevelSource::HomePod(exe.into()));
+        st.homepod.cfg.apps.insert("cloudmusic.exe".into(), Route::Computer);
+        assert_eq!(st.spectrum_source(&song), output);
+        st.homepod.cfg.apps.remove("cloudmusic.exe");
+        st.homepod.phase = Phase::Computer;
+        assert_eq!(st.spectrum_source(&song), output);
     }
 
     #[test]
