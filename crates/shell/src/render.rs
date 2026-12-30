@@ -127,7 +127,7 @@ pub fn run(args: &[String]) -> Result<()> {
 /// Words made up for the picture.
 fn sing(st: &mut State) {
     let words = ["Lamps along the harbour", "Swaying in the rain", "", "Somebody is humming", "Waiting for a train", "All the windows glowing", "Someone waves goodbye"];
-    st.lyrics = Some(words.iter().enumerate().map(|(i, w)| smooth_core::lyrics::Line { at: 70.0 + 6.0 * i as f64, text: w.to_string() }).collect());
+    st.lyrics = Some(words.iter().enumerate().map(|(i, w)| smooth_core::lyrics::Line::new(70.0 + 6.0 * i as f64, w)).collect());
     st.cfg.pill.lyrics = true;
     if let Some(t) = &mut st.track {
         t.position = 89.0;
@@ -918,9 +918,14 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
                 p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
             }
         }
-        for (r, t, s) in out.marquee.iter().chain(&out.verse) {
+        if let Some((r, t, s)) = &out.marquee {
             p.mirror(st.rtl);
             p.text(t, if st.rtl { r.mirror(p.size.0) } else { *r }, *s);
+            p.mirror(false);
+        }
+        if let Some((r, t, s)) = &out.verse {
+            p.mirror(st.rtl);
+            p.verse(t, if st.rtl { r.mirror(p.size.0) } else { *r }, *s);
             p.mirror(false);
         }
         if let Some(r) = out.caret {

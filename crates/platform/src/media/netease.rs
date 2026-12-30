@@ -55,7 +55,7 @@ fn cached(song: &Recording) -> Option<Song> {
 
 pub fn lyrics(song: &Recording) -> Option<Song> {
     cached(song).or_else(|| {
-        let url = format!("https://music.163.com/api/song/lyric?id={}&lv=-1", song.id);
+        let url = format!("https://music.163.com/api/song/lyric?id={}&lv=-1&yv=0", song.id);
         song.lyrics(&web::get_up_to(&url, 1 << 20).ok()?)
     })
 }

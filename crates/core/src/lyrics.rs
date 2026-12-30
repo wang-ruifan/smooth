@@ -3,13 +3,79 @@ use crate::search::encode;
 use serde_json::Value;
 use std::sync::Arc;
 
+pub const PAUSE: &str = "...";
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Word {
+    pub at: f64,
+    pub end: usize,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
     /// Seconds from the start.
     pub at: f64,
     /// Empty while nobody sings.
     pub text: String,
+    pub(crate) words: Box<[Word]>,
 }
+
+impl Line {
+    pub fn new(at: f64, text: &str) -> Self {
+        let text = text.trim();
+        let pause = text.chars().all(|c| c.is_whitespace() || matches!(c, '♩'..='♬' | '🎵' | '🎶' | '\u{fe0f}' | '…' | '.' | '·'));
+        Self { at, text: if pause { String::new() } else { text.into() }, words: Box::default() }
+    }
+
+    pub fn display(&self) -> &str {
+        if self.text.is_empty() {
+            PAUSE
+        } else {
+            &self.text
+        }
+    }
+
+    /// 按整句时长均分每个字，空格和标点跟随前一个字。
+    fn estimate(&self, now: f64, until: f64) -> (usize, Option<f64>) {
+        let letters = self.text.char_indices().filter(|(_, c)| c.is_alphanumeric());
+        let count = letters.clone().count();
+        if count > 1 && until > self.at {
+            let step = (until - self.at) / count as f64;
+            for (i, (byte, _)) in letters.enumerate().skip(1) {
+                let at = self.at + step * i as f64;
+                if at > now {
+                    return (byte, Some(at));
+                }
+            }
+        }
+        (self.text.len(), None)
+    }
+}
+
+pub struct Progress<'a> {
+    pub index: Option<usize>,
+    pub text: &'a str,
+    pub sung: usize,
+    pub next: Option<f64>,
+}
+
+/// 从播放位置直接计算高亮范围和下次刷新时间，支持倒退和跳转。
+pub fn progress(lines: &[Line], now: f64, duration: f64) -> Progress<'_> {
+    let Some(i) = line_at(lines, now) else {
+        return Progress { index: None, text: PAUSE, sung: 0, next: lines.first().map(|l| l.at) };
+    };
+    let line = &lines[i];
+    let next = lines.get(i + 1).map(|l| l.at);
+    let (sung, word) = if line.words.is_empty() {
+        line.estimate(now, next.unwrap_or(duration))
+    } else {
+        let n = line.words.partition_point(|w| w.at <= now);
+        (line.words[..n].last().map_or(0, |w| w.end), line.words.get(n).map(|w| w.at))
+    };
+    let next = word.filter(|at| next.is_none_or(|end| *at < end)).or(next);
+    Progress { index: Some(i), text: line.display(), sung, next }
+}
+
 /// One recording of a song.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Song {
@@ -39,7 +105,7 @@ pub fn parse(lrc: &str) -> Vec<Line> {
             }
             rest = after.trim_start();
         }
-        out.extend(times.into_iter().map(|at| Line { at, text: rest.trim().to_string() }));
+        out.extend(times.into_iter().map(|at| Line::new(at, rest)));
     }
     // A positive offset means the words come sooner.
     out.iter_mut().for_each(|l| l.at = (l.at - offset).max(0.0));
@@ -107,9 +173,34 @@ mod tests {
     fn reads_lines_in_order() {
         let l = parse("[ar:Somebody]\n[00:12.50] First\n[01:02.00][00:30:25] Again \n[00:20.00]\nno time\n[99] [00:61.0] odd\n[00:01.5");
         let want = [(12.5, "First"), (20.0, ""), (30.25, "Again"), (62.0, "Again")];
-        assert_eq!(l, want.map(|(at, text)| Line { at, text: text.into() }));
+        assert_eq!(l, want.map(|(at, text)| Line::new(at, text)));
         assert_eq!(parse("[offset:500]\n[00:02.00]a\n[00:00.10]b").iter().map(|l| l.at).collect::<Vec<_>>(), [0.0, 1.5]);
         assert_eq!([0.0, 12.5, 29.0, 500.0].map(|t| line_at(&l, t)), [None, Some(0), Some(1), Some(3)]);
+    }
+
+    #[test]
+    fn lyric_pauses_show_dots_before_and_between_lines() {
+        let lines = parse("[00:02]甲\n[00:03]\n[00:04]♪ ♫\n[00:05]🎵️ 🎶\n[00:06]♪ 乙");
+        for time in [0., 3., 4., 5.] {
+            let p = progress(&lines, time, 8.);
+            assert_eq!((p.text, p.sung), ("...", 0));
+            assert_eq!(p.next, Some((time + 1.0).max(2.0)));
+        }
+        assert_eq!(progress(&lines, 6., 8.).text, "♪ 乙");
+    }
+
+    #[test]
+    fn line_timing_estimates_each_character_and_rewinds() {
+        let lines = parse("[00:02]甲， 乙丙\n[00:08]♪\n[00:09]a\u{301}𠮷");
+        let at = |t| {
+            let p = progress(&lines, t, 12.);
+            (&p.text[..p.sung], p.next)
+        };
+        assert_eq!(at(2.), ("甲， ", Some(4.)));
+        assert_eq!(at(6.), ("甲， 乙丙", Some(8.)));
+        assert_eq!(at(5.9), ("甲， 乙", Some(6.)));
+        assert_eq!(at(9.), ("a\u{301}", Some(10.5)));
+        assert_eq!(at(10.5), ("a\u{301}𠮷", None));
     }
     #[test]
     fn asks_for_the_song_itself() {

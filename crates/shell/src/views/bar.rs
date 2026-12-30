@@ -1429,16 +1429,14 @@ pub fn singing(st: &State) -> bool {
     st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing || st.playback(t).playing)
 }
 fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
-    let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
+    let Some(lyric) = st.lyric() else { return };
+    let line = lyric.text;
     let song = [t.title.as_str(), t.artist.as_str()];
-    let (line, below) = match line {
-        Some(l) => (l, song.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" – ")),
-        None => (song[0], song[1].to_string()),
-    };
-    // A long line is written smaller before it is cut short.
+    let below = song.iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" – ");
+    // 缩小长句字号，再随进度移动。
     let size = [13.5, 12.5, 11.5].into_iter().find(|s| ui.p.measure(line, *s, 600) <= r.w).unwrap_or(11.5);
     let high = if below.is_empty() { r.center(r.w, 22.0) } else { rect(r.x, 5.0, r.w, 20.0) };
-    ui.out.verse = Some((high, line.into(), Ui::style(size, 600, ui.c.text, Align::Center)));
+    ui.out.verse = Some((high, line.into(), ui.verse_style(size, Align::Center, lyric.sung)));
     ui.center(&below, rect(r.x, 24.0, r.w, 15.0), 11.0, 400, ui.c.dim);
 }
 fn pill(f: &mut Flow, st: &State, ctx: Ctx) {
@@ -1927,6 +1925,27 @@ pub fn code(ui: &mut Ui) {
 mod tests {
     fn plain() -> smooth_platform::util::SystemLook {
         smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None }
+    }
+    #[test]
+    fn lyric_pill_keeps_dots_and_highlights_without_resizing() {
+        use super::*;
+        use crate::ui::tests::{screen, Easel};
+        let easel = Easel::new();
+        let ctx = screen(1080.);
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.pill.lyrics = true;
+        st.track = Some(crate::state::tests::track("cloudmusic.exe", true));
+        st.lyrics = Some(smooth_core::lyrics::parse("[00:02]甲乙\n[00:06]♪\n[00:08]丙丁").into());
+        let extent = size(&st, &easel.gfx.shared, ctx, Island::Pill);
+        for (at, text, sung) in [(0., "...", 0), (2., "甲乙", 3), (5., "甲乙", 6), (6., "...", 0), (2., "甲乙", 3)] {
+            let t = st.track.as_mut().unwrap();
+            t.position = at;
+            t.at = std::time::Instant::now();
+            assert_eq!(size(&st, &easel.gfx.shared, ctx, Island::Pill), extent);
+            let out = easel.draw(&st, ctx, extent, |ui| draw(ui, Island::Pill));
+            let (_, shown, style) = out.verse.unwrap();
+            assert_eq!((shown.as_str(), style.sung), (text, sung));
+        }
     }
     #[test]
     fn show_desktop_is_a_button_without_a_panel() {

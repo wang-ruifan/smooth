@@ -904,8 +904,8 @@ impl App {
         let sings = singing.is_some();
         if sings && !self.sings {
             self.later(Tick::Line, 0);
-        } else if let Some(ms) = singing.and_then(|c| self.next_line(c.seconds)) {
-            self.later(Tick::Line, ms);
+        } else if let Some(ms) = singing.and_then(|c| self.next_lyric(c.seconds)) {
+            self.after(Tick::Line, ms);
         } else {
             self.cancel(Tick::Line);
         }
@@ -2365,9 +2365,9 @@ impl App {
         let shown = self.sees_music() && crate::views::singing(&self.st);
         (read || shown) && self.st.music().is_some()
     }
-    fn next_line(&self, now: f64) -> Option<u64> {
-        let next = self.st.lyrics.as_ref()?.iter().find(|l| l.at > now)?;
-        Some(((next.at - now) * 1000.0) as u64 + 5)
+    fn next_lyric(&self, now: f64) -> Option<u64> {
+        let next = lyrics::progress(self.st.lyrics.as_ref()?, now, self.st.music()?.duration).next?;
+        Some(((next - now) * 1000.0).ceil() as u64)
     }
     /// Can music be seen in the pill of some screen? Next to a game it can, on another one.
     fn sees_music(&self) -> bool {

@@ -556,19 +556,23 @@ pub fn body(ui: &mut Ui) {
             }
         }
         Tab::Lyrics => {
-            let now = st.line();
+            let Some(lyric) = st.lyric() else { return };
             let seek = st.track.as_ref().is_some_and(|t| t.can_seek);
             for (i, l) in st.lyrics.iter().flat_map(|l| l.iter()).enumerate() {
                 let r = a.cut_top(h);
-                let words = if l.text.is_empty() { "♪" } else { &l.text };
-                if i == now.unwrap_or(0) {
+                let words = l.display();
+                if i == lyric.index.unwrap_or(0) {
                     ui.out.centre = Some(r);
                 }
                 if seek {
                     ui.spot(r.inset(0.0, 1.0), words, 10.0, Act::Seek(l.at));
                 }
-                let (size, weight, color) = if now == Some(i) { (14.5, 600, c.text) } else { (13.5, 400, c.dim) };
-                ui.text(words, r.inset(12.0, 0.0), size, weight, color);
+                let area = r.inset(12.0, 0.0);
+                if lyric.index == Some(i) {
+                    ui.p.verse(words, area, ui.verse_style(14.5, Align::Left, lyric.sung));
+                } else {
+                    ui.text(words, area, 13.5, 400, c.dim);
+                }
             }
         }
         Tab::Notes => {
@@ -756,6 +760,30 @@ mod tests {
     use smooth_platform::notify::Note;
 
     #[test]
+    fn lyric_list_keeps_the_pause_and_seeks_to_the_line_start() {
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.pill.lyrics = true;
+        st.tab = Tab::Lyrics;
+        let mut t = crate::state::tests::track("cloudmusic.exe", false);
+        t.position = 3.;
+        st.track = Some(t);
+        st.lyrics = Some(smooth_core::lyrics::parse("[00:00]♪\n[00:02]甲乙\n[00:06]").into());
+        let out = easel.draw(&st, screen(1080.), (420., 200.), body);
+        let rows = out
+            .spots
+            .iter()
+            .filter_map(|s| match s.act {
+                Act::Seek(t) => Some((s.label.as_str(), t)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(rows, [("...", 0.), ("甲乙", 2.), ("...", 6.)]);
+        assert_eq!(out.centre.unwrap().y, row_height(Tab::Lyrics));
+        assert_eq!(st.lyric().unwrap().sung, 3);
+    }
+
+    #[test]
     fn homepod_player_shifts_progress_and_lyrics_but_keeps_seek_times() {
         use smooth_core::lyrics::Line;
         use smooth_platform::homepod::{Phase, Scene};
@@ -766,11 +794,11 @@ mod tests {
         st.homepod.cfg.selected.push("speaker".into());
         st.homepod.cfg.scene = Scene::Music;
         st.homepod.phase = Phase::Playing;
-        st.lyrics = Some([10., 20.].map(|at| Line { at, text: at.to_string() }).into());
+        st.lyrics = Some([10., 20.].map(|at| Line::new(at, &at.to_string())).into());
         let mut t = crate::state::tests::track("player.exe", true);
         t.position = 20.1;
         st.track = Some(t);
-        assert_eq!(st.line(), Some(0));
+        assert_eq!(st.lyric().unwrap().index, Some(0));
         let ctx = screen(1080.);
         let slider = |st: &State, delay: f64| {
             let t = st.track.as_ref().unwrap();
@@ -783,7 +811,7 @@ mod tests {
         let out = easel.draw(&st, ctx, (420., 200.), body);
         assert!(out.spots.iter().any(|s| matches!(s.act, Act::Seek(20.0))));
         st.homepod.phase = Phase::Computer;
-        assert_eq!(st.line(), Some(1));
+        assert_eq!(st.lyric().unwrap().index, Some(1));
         slider(&st, 0.);
     }
 

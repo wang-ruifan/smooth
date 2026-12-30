@@ -1,6 +1,7 @@
 //! The controls. A view is a function that draws itself and says what can be clicked;
 //! anything that has to move is declared here and carried out by the compositor.
 use crate::state::*;
+use smooth_compose::painter::VerseStyle;
 use smooth_compose::reading::starts_rtl;
 use smooth_compose::{Align, Bitmap, Painter, TextStyle};
 use smooth_core::color::{Color, Palette};
@@ -279,7 +280,7 @@ pub struct Out {
     /// Text too long for its place: it scrolls by.
     pub marquee: Option<(Rect, String, TextStyle)>,
     /// A line that changes now and then, as the words of a song do: each gives way to the next.
-    pub verse: Option<(Rect, String, TextStyle)>,
+    pub verse: Option<(Rect, String, VerseStyle)>,
     /// What belongs in the middle of the scrolled part.
     pub centre: Option<Rect>,
     /// Text fields: where the text starts, how wide it is, its size.
@@ -297,7 +298,8 @@ impl Out {
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
         self.pulse.iter_mut().for_each(|p| flip(&mut p.0));
-        self.marquee.iter_mut().chain(&mut self.verse).for_each(|t| flip(&mut t.0));
+        self.marquee.iter_mut().for_each(|t| flip(&mut t.0));
+        self.verse.iter_mut().for_each(|t| flip(&mut t.0));
     }
 }
 
@@ -351,6 +353,10 @@ impl<'a, 'p> Ui<'a, 'p> {
     }
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
+    }
+    pub fn verse_style(&self, size: f32, align: Align, sung: usize) -> VerseStyle {
+        let text = Self::style(size, 600, if sung == 0 { self.c.text } else { self.c.dim }, align);
+        VerseStyle { text, sung, highlight: self.c.accent }
     }
     pub fn text(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
         self.p.text(s, r, Self::style(size, weight, color, Align::Left));
@@ -715,6 +721,27 @@ pub mod tests {
     }
     pub fn screen(h: f32) -> Ctx {
         Ctx { apps: 0, monitor: 0, w: 1920.0, h }
+    }
+
+    #[test]
+    fn long_lyric_shows_the_highlight_and_keeps_it_inside_the_pill() {
+        use smooth_core::color::rgb;
+        let easel = Easel::new();
+        let words = "甲乙丙丁戊己庚辛壬癸";
+        let draw = |sung| {
+            let text = Ui::style(16., 600, rgb(0x00ff00), Align::Center);
+            let style = VerseStyle { text, sung, highlight: rgb(0xff0000) };
+            let pixels = easel.gfx.offscreen(100, 30, 1., |p| p.verse(words, rect(20., 0., 60., 30.), style)).unwrap();
+            let (mut red, mut green) = (false, false);
+            for (i, pixel) in pixels.chunks_exact(4).enumerate().filter(|(_, px)| px[3] > 0) {
+                assert!((20..80).contains(&(i % 100)));
+                red |= pixel[2] > pixel[1];
+                green |= pixel[1] > pixel[2];
+            }
+            (red, green)
+        };
+        assert_eq!(draw("甲乙丙丁戊己庚".len()), (true, true));
+        assert_eq!(draw(words.len()), (true, false));
     }
 
     #[test]

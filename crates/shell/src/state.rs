@@ -1421,9 +1421,10 @@ impl State {
     fn heard(&self, t: &os::media::Track) -> bool {
         self.cfg.pill.music && !self.cfg.pill.quiet.contains(&t.app)
     }
-    /// The number of the line that is being sung.
-    pub fn line(&self) -> Option<usize> {
-        lyrics::line_at(self.lyrics.as_ref()?, self.playback(self.music()?).seconds)
+    /// 按实际出声时间定位当前行和已唱的字。
+    pub fn lyric(&self) -> Option<lyrics::Progress<'_>> {
+        let track = self.music()?;
+        Some(lyrics::progress(self.lyrics.as_ref()?, self.playback(track).seconds, track.duration))
     }
     /// Is this a screen that tells about what is new?
     pub fn tells(&self, monitor: isize) -> bool {

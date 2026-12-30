@@ -567,7 +567,7 @@ pub struct Page {
     indicator: Option<Indicator>,
     wave: Option<(Rect, Color, Wave)>,
     marquee: Option<(Rect, String, Marquee)>,
-    verse: Option<(Rect, String, Verse)>,
+    verse: Option<(Rect, Verse)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
@@ -801,26 +801,23 @@ impl Page {
                 let r = px(r, k);
                 if self.verse.as_ref().is_none_or(|v| v.0 != r) {
                     if let Some(v) = self.verse.take() {
-                        self.part_out(cx, v.2.visual.cast()?, soft)?;
+                        self.part_out(cx, v.1.visual.cast()?, soft)?;
                     }
                     let v = Verse::new(cx.gfx, r)?;
                     if soft {
                         fade(&v.visual, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                     }
                     kids.InsertAtTop(&v.visual)?;
-                    self.verse = Some((r, String::new(), v));
+                    self.verse = Some((r, v));
                 }
-                // Another theme writes the same words anew.
-                let now = format!("{t}\n{:?}", s.color);
-                if let Some(v) = self.verse.as_mut().filter(|v| v.1 != now) {
+                if let Some((_, v)) = &mut self.verse {
                     let (on, time) = cx.motion.verse();
-                    v.2.show(cx.gfx, k, &t, s, cx.st.rtl, on, time)?;
-                    v.1 = now;
+                    v.show(cx.gfx, k, &t, s, cx.st.rtl, on, time)?;
                 }
             }
             None => {
                 if let Some(v) = self.verse.take() {
-                    self.part_out(cx, v.2.visual.cast()?, soft)?;
+                    self.part_out(cx, v.1.visual.cast()?, soft)?;
                 }
             }
         }

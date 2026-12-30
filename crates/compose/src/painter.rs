@@ -36,6 +36,14 @@ pub struct TextStyle {
     pub wrap: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VerseStyle {
+    pub text: TextStyle,
+    /// 记录已唱部分的 UTF-8 字节数。
+    pub sung: usize,
+    pub highlight: Color,
+}
+
 type Key = (u32, u16, Align, bool, bool, bool);
 
 /// The sign that points the other way, for those that mean "back" and "further".
@@ -587,6 +595,39 @@ impl<'a> Painter<'a> {
             // The marks above and below Arabic letters may stick out of a line; its sides are kept by the ellipsis.
             let clip = if rtl && !t.wrap { D2D1_DRAW_TEXT_OPTIONS_NONE } else { D2D1_DRAW_TEXT_OPTIONS_CLIP };
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | clip);
+        }
+    }
+    /// 在同一行排版中点亮已唱的字，长句随当前字向前移动。
+    pub fn verse(&self, s: &str, a: Rect, style: VerseStyle) {
+        let t = style.text;
+        if style.sung == 0 {
+            return self.text(s, a, t);
+        }
+        if a.w <= 0.0 || !self.sees(a) {
+            return;
+        }
+        let rtl = reads_rtl(s);
+        let Ok((line, width)) = self.gfx.shared.line(s, t.size, t.weight, rtl) else { return self.text(s, a, t) };
+        let (Some(base), Some(lit)) = (self.brush(t.color), self.brush(style.highlight)) else { return };
+        let length = s.get(..style.sung).unwrap_or(s).encode_utf16().count() as u32;
+        let a = self.at(a);
+        unsafe {
+            let _ = line.SetMaxHeight(a.h);
+            let _ = line.SetDrawingEffect(&lit, DWRITE_TEXT_RANGE { startPosition: 0, length });
+            let x = if width > a.w {
+                let (mut x, mut y, mut hit) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+                let _ = line.HitTestTextPosition(length.saturating_sub(1), true, &mut x, &mut y, &mut hit);
+                a.x - (x - a.w * if rtl { 0.35 } else { 0.65 }).clamp(0.0, width - a.w)
+            } else if t.align == Align::Center {
+                a.cx() - width / 2.0
+            } else if self.mirrored {
+                a.right() - width
+            } else {
+                a.x
+            };
+            self.dc.PushAxisAlignedClip(&r(a), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            self.dc.DrawTextLayout(v2(x, a.y), &line, &base, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            self.dc.PopAxisAlignedClip();
         }
     }
     /// What somebody has typed or copied: whole, with the digits it has, and from the side where the layout begins. It is laid

@@ -119,7 +119,7 @@ mod tests {
     fn homepod_time_progress_and_lyrics_follow_the_output() {
         let mut st = music();
         let start = st.track.as_ref().unwrap().at;
-        let lines = [0.0, 10.0].map(|at| Line { at, text: String::new() });
+        let lines = [0.0, 10.0].map(|at| Line::new(at, ""));
         let first = at(&st, start);
         assert_eq!(first.position(), 0.);
         assert_eq!(line_at(&lines, first.seconds), None);

@@ -2,7 +2,7 @@
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
 use crate::glass::{fade, go, put, single, span, ui_color};
-use crate::painter::TextStyle;
+use crate::painter::{TextStyle, VerseStyle};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
@@ -250,6 +250,8 @@ impl Marquee {
 pub struct Verse {
     pub visual: ContainerVisual,
     line: Option<Layer>,
+    text: String,
+    style: Option<VerseStyle>,
     /// The one on its way out, kept until the next takes its turn.
     gone: Option<Layer>,
 }
@@ -260,18 +262,28 @@ impl Verse {
         visual.SetSize(v2(r.w, r.h))?;
         visual.SetOffset(v3(r.x, r.y))?;
         visual.SetClip(&c.CreateInsetClip()?)?;
-        Ok(Verse { visual, line: None, gone: None })
+        Ok(Verse { visual, line: None, text: String::new(), style: None, gone: None })
     }
     /// `on` and `time` are the way it moves and fades; without a spring the text is simply replaced. `rtl`: as `Painter::mirror`.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: TextStyle, rtl: bool, on: Option<Spring>, time: Duration) -> Result<()> {
+    pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: VerseStyle, rtl: bool, on: Option<Spring>, time: Duration) -> Result<()> {
+        if self.text == text && self.style == Some(style) {
+            return Ok(());
+        }
         let size = self.visual.Size()?;
+        let paint = |p: &mut crate::Painter| {
+            p.mirror(rtl);
+            p.verse(text, p.area(), style)
+        };
+        // 复用同一句的图层，只在换句时滚动。
+        if let Some(line) = self.line.as_ref().filter(|_| self.text == text) {
+            line.paint(size.X / scale, size.Y / scale, scale, paint)?;
+            self.style = Some(style);
+            return Ok(());
+        }
         let kids = self.visual.Children()?;
         let new = gfx.layer()?;
-        new.paint(size.X / scale, size.Y / scale, scale, |p| {
-            p.mirror(rtl);
-            p.text(text, p.area(), style)
-        })?;
+        new.paint(size.X / scale, size.Y / scale, scale, paint)?;
         if let Some(old) = self.gone.take() {
             kids.Remove(&old.visual)?;
         }
@@ -292,6 +304,8 @@ impl Verse {
             fade(&new.visual, Some(0.0), 1.0, time, Duration::ZERO)?;
         }
         self.line = Some(new);
+        self.text = text.into();
+        self.style = Some(style);
         Ok(())
     }
 }
