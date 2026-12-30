@@ -17,7 +17,7 @@ use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::toast::Click;
 use smooth_core::{feeds, quickadd, rect, Rect};
-use smooth_platform::{apps, audio, clipboard, desks, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
+use smooth_platform::{apps, audio, clipboard, desks, dingtalk, media, net, notify, power, stats, taskbar, tray, util, vault, wallpaper, wins};
 use std::time::{Duration, Instant};
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 
@@ -450,23 +450,24 @@ impl App {
                 let native = note.as_ref().is_some_and(|n| n.id != 0 && (n.tray.is_none() || matches!(n.click, Some(Click::Open(_) | Click::Tell(_) | Click::Codex { .. } | Click::Background(_)))));
                 let local = self.st.local_notes.get(&id).copied();
                 let native = native && local.is_none();
+                let ding_history = note.as_ref().is_some_and(|n| self.st.dingtalk_history(n));
                 if !native {
                     self.dismiss(id);
                 }
                 if let (Some(LocalNote::DingTalk(popup)), Some(n)) = (local, &note) {
                     let link = self.link.clone();
-                    let sender = self.st.sender(n);
                     let target = n.clone();
                     self.close(false);
                     util::thread("dingtalk-open", move || {
                         if !popup.open(&target) {
-                            link.send(jobs::Msg::ShowDingTalk(sender));
+                            link.send(jobs::Msg::ShowDingTalk);
                         }
                     });
                     return;
                 }
                 match note {
                     _ if home => self.open(What::Home, Some(at.monitor), None),
+                    _ if ding_history => self.show_dingtalk(),
                     _ if matches!(local, Some(LocalNote::Saved(_))) => {}
                     Some(n) if native => self.hand_over(n),
                     Some(notify::Note { click: Some(Click::Open(l)), .. }) => self.act(Act::Url(l), at),
@@ -975,6 +976,18 @@ impl App {
             });
             link.send(jobs::Msg::NoteResult(Box::new(note), result == notify::Activation::Delivered, false));
         });
+    }
+    /// 优先还原钉钉主窗口，收进托盘或退出后从开始菜单启动。
+    pub fn show_dingtalk(&mut self) {
+        if let Some(w) = self.st.wins.iter().find(|w| dingtalk::main_window(w)) {
+            let hwnd = w.hwnd;
+            self.close(false);
+            wins::activate(hwnd);
+        } else if let Some(app) = self.st.apps.iter().find(|a| dingtalk::launcher(a)) {
+            self.launch(app.id.clone(), false);
+        } else {
+            self.close(false);
+        }
     }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
     pub fn show(&mut self, id: &str) {

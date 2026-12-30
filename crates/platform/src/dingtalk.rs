@@ -1,5 +1,5 @@
 //! 识别钉钉的聊天提醒窗口。
-use crate::{image, notify::Note, util, wins};
+use crate::{apps, image, notify::Note, util, wins};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 use windows::Win32::Foundation::*;
@@ -8,6 +8,26 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+pub const AUMID: &str = "ali.dingtalk.release";
+
+fn app_name(name: &str) -> bool {
+    name == "钉钉" || name.eq_ignore_ascii_case("DingTalk")
+}
+
+fn program(path: &str, name: &str) -> bool {
+    std::path::Path::new(path).file_name().and_then(|file| file.to_str()).is_some_and(|file| file.eq_ignore_ascii_case(name))
+}
+
+/// 区分钉钉主窗口和同进程的会议、日程窗口。
+pub fn main_window(w: &wins::Win) -> bool {
+    app_name(&w.title) && program(&w.exe, "DingTalk.exe")
+}
+
+/// 匹配开始菜单里的钉钉启动入口。
+pub fn launcher(app: &apps::App) -> bool {
+    app_name(&app.name) && (program(&app.target, "DingTalkLauncher.exe") || program(&app.target, "DingTalk.exe"))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Popup {
@@ -24,7 +44,7 @@ pub(crate) fn shown(h: HWND, class: &str) -> Option<Popup> {
     }
     let pid = wins::pid(h);
     let exe = util::process_path(pid)?;
-    if !util::file_stem(&exe).eq_ignore_ascii_case("DingTalk") {
+    if !program(&exe, "DingTalk.exe") {
         return None;
     }
     Some(Popup { window: util::id(h), pid, generation: LATEST.fetch_add(1, Ordering::Relaxed) + 1 })
@@ -45,20 +65,7 @@ impl Popup {
             self.text(self.current()?, ms != 0)
         })?;
         self.current()?;
-        Some(Note {
-            id: 0,
-            app: "钉钉".into(),
-            aumid: "ali.dingtalk.release".into(),
-            title,
-            body,
-            at: util::now(),
-            face: None,
-            click: None,
-            source: None,
-            controls: Default::default(),
-            asks: false,
-            tray: None,
-        })
+        Some(Note { id: 0, app: "钉钉".into(), aumid: AUMID.into(), title, body, at: util::now(), face: None, click: None, source: None, controls: Default::default(), asks: false, tray: None })
     }
 
     fn text(self, r: RECT, allow_ocr: bool) -> Option<(String, String, LPARAM)> {
@@ -231,6 +238,35 @@ fn in_corner(h: HWND, r: RECT) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "需要已安装钉钉且主窗口在任务栏上的 Windows 桌面"]
+    fn dingtalk_desktop_has_a_main_window_and_a_start_menu_entry() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap() };
+        assert!(apps::installed().iter().any(launcher));
+        assert!(wins::Lister::default().list(false).iter().any(|(w, _)| main_window(w)));
+    }
+
+    #[test]
+    fn dingtalk_main_window_and_launcher_exclude_meetings_and_lookalikes() {
+        let mut w = wins::Win { hwnd: 1, title: "钉钉".into(), aumid: String::new(), exe: "DingTalk.exe".into(), pid: 1, minimized: true, monitor: 1 };
+        assert!(main_window(&w));
+        w.title = "钉钉会议".into();
+        assert!(!main_window(&w));
+        w.title = "DingTalk".into();
+        w.exe = "Browser.exe".into();
+        assert!(!main_window(&w));
+        let mut app = apps::App { name: "钉钉".into(), target: r"C:\Apps\DingtalkLauncher.exe".into(), ..Default::default() };
+        assert!(launcher(&app));
+        app.target = "DingTalk.exe".into();
+        assert!(launcher(&app));
+        app.name = "钉钉日程".into();
+        assert!(!launcher(&app));
+        app.name = "DingTalk".into();
+        app.target = "MyDingTalk.exe".into();
+        assert!(!launcher(&app));
+    }
 
     #[test]
     fn dingtalk_chat_uses_the_small_qt_tool_at_screen_dpi() {

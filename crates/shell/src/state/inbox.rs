@@ -15,6 +15,11 @@ pub enum LocalNote {
 }
 
 impl State {
+    /// 识别已失去原点击入口的钉钉通知。
+    pub fn dingtalk_history(&self, n: &Note) -> bool {
+        matches!(self.local_notes.get(&n.id), Some(LocalNote::Saved(_) | LocalNote::Archived)) && (n.aumid.eq_ignore_ascii_case(dingtalk::AUMID) || self.app(&n.aumid).is_some_and(dingtalk::launcher))
+    }
+
     fn windows_id(&self, id: u32) -> Option<u32> {
         match self.local_notes.get(&id) {
             None => Some(id),
@@ -257,6 +262,42 @@ mod tests {
         let data = serde_json::to_vec(&st.note_history()).unwrap();
         next.load_history(serde_json::from_slice(&data).unwrap());
         next
+    }
+
+    #[test]
+    fn dingtalk_history_opens_main_only_after_the_original_is_gone() {
+        let mut st = state();
+        let ding = Note { app: "钉钉".into(), aumid: dingtalk::AUMID.into(), click: Some(smooth_core::toast::Click::Native), ..note(7, 1, "旧消息") };
+        let other = Note { app: "钉钉".into(), ..note(8, 2, "同名应用") };
+        refresh(&mut st, vec![ding.clone(), other.clone()]);
+        assert!(!st.dingtalk_history(&ding));
+        refresh(&mut st, vec![]);
+        assert!(st.dingtalk_history(&ding));
+        assert!(!st.dingtalk_history(&other));
+
+        let mut st = restart(&st);
+        let saved = st.notes.iter().find(|n| n.at == ding.at).unwrap();
+        assert!(st.dingtalk_history(saved));
+        refresh(&mut st, vec![ding.clone()]);
+        assert!(!st.dingtalk_history(&ding));
+        refresh(&mut st, vec![]);
+        assert!(st.dingtalk_history(&ding));
+        assert!(!st.forget_note(ding.id));
+        let mut st = restart(&st);
+        refresh(&mut st, vec![ding, other.clone()]);
+        assert_eq!(st.notes, [other]);
+    }
+
+    #[test]
+    fn restored_dingtalk_popup_uses_main_even_without_a_launcher() {
+        let mut st = state();
+        let chat = Note { app: "钉钉".into(), aumid: dingtalk::AUMID.into(), ..note(0, 1, "群聊消息") };
+        st.remember(chat, LocalNote::Archived).unwrap();
+        let mut st = restart(&st);
+        assert!(st.apps.is_empty());
+        assert!(st.dingtalk_history(&st.notes[0]));
+        assert!(!st.forget_note(st.notes[0].id));
+        assert!(restart(&st).notes.is_empty());
     }
 
     #[test]

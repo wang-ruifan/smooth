@@ -67,7 +67,7 @@ pub enum Msg {
     Desks(os::desks::Desks),
     Notes(os::notify::Event),
     DingTalk(os::dingtalk::Popup, Box<os::notify::Note>),
-    ShowDingTalk(String),
+    ShowDingTalk,
     NoteResult(Box<os::notify::Note>, bool, bool),
     Tray(os::tray::Event),
     Numbers(os::badges::Numbers),

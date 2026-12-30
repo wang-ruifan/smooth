@@ -1811,7 +1811,7 @@ impl App {
                 });
             }
             Msg::DingTalk(popup, note) => self.dingtalk(popup, *note),
-            Msg::ShowDingTalk(app) => self.show(&app),
+            Msg::ShowDingTalk => self.show_dingtalk(),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
