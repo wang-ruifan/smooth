@@ -721,6 +721,7 @@ pub struct State {
 
     pub track: Option<os::media::Track>,
     buffered: VecDeque<playback::Before>,
+    clock_error: f64,
     /// Since when it has been silent.
     pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
@@ -963,6 +964,7 @@ impl State {
             wanted: Default::default(),
             track: None,
             buffered: VecDeque::new(),
+            clock_error: 0.,
             silent: None,
             players: vec![],
             cover: None,
@@ -1432,6 +1434,8 @@ impl State {
             lyric.remaining = Duration::ZERO;
         } else if !clock.playing {
             lyric.remaining = Duration::ZERO;
+        } else {
+            lyric.remaining = clock.wait(lyric.remaining.as_secs_f64());
         }
         Some(lyric)
     }

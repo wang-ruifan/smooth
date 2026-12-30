@@ -776,6 +776,7 @@ impl App {
     }
 
     fn refresh(&mut self, dirty: u32) {
+        let frame = Instant::now();
         let mut failed = false;
         let mut whole = dirty == topic::ALL;
         for s in &mut self.screens {
@@ -820,7 +821,7 @@ impl App {
             }
         }
         self.check_focus();
-        self.demand();
+        self.demand(frame);
         self.aim();
         crate::uia::publish(self);
     }
@@ -872,7 +873,7 @@ impl App {
         self.visible && self.screens.iter().any(|s| s.side == Side::Here && s.bar.iter().any(|b| which(b.0)))
     }
     /// Start and stop whatever costs something, depending on what is on show.
-    fn demand(&mut self) {
+    fn demand(&mut self, frame: Instant) {
         self.media_keys();
         let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
             Some(What::Widget(i)) => Some(*i),
@@ -906,13 +907,14 @@ impl App {
         if mixing != std::mem::replace(&mut self.mixing, mixing) {
             let _ = self.to.audio.send(audio::Cmd::Watch(mixing));
         }
-        let clock = self.st.track.as_ref().map(|t| self.st.playback(t));
+        // 从绘制前计时，补上绘制期间跨过的字或行。
+        let clock = self.st.track.as_ref().map(|t| self.st.playback_at(t, frame));
         let singing = clock.as_ref().filter(|c| c.playing && self.sings());
         let sings = singing.is_some();
         if sings && !self.sings {
             self.later(Tick::Line, 0);
-        } else if let Some(ms) = singing.and_then(|c| self.next_lyric(c.seconds)) {
-            self.after(Tick::Line, ms);
+        } else if let Some(wait) = singing.and_then(|c| self.next_lyric(c.seconds).map(|at| c.wait(at - c.seconds))) {
+            self.at(Tick::Line, frame + wait);
         } else {
             self.cancel(Tick::Line);
         }
@@ -2364,9 +2366,8 @@ impl App {
         let shown = self.sees_music() && crate::views::singing(&self.st);
         (read || shown) && self.st.music().is_some()
     }
-    fn next_lyric(&self, now: f64) -> Option<u64> {
-        let next = lyrics::progress(self.st.lyrics.as_ref()?, now, self.st.music()?.duration).next?;
-        Some(((next - now) * 1000.0).ceil() as u64)
+    fn next_lyric(&self, now: f64) -> Option<f64> {
+        lyrics::progress(self.st.lyrics.as_ref()?, now, self.st.music()?.duration).next
     }
     /// Can music be seen in the pill of some screen? Next to a game it can, on another one.
     fn sees_music(&self) -> bool {

@@ -3,11 +3,20 @@ use super::State;
 use smooth_platform::media::Track;
 use std::time::{Duration, Instant};
 
-/// 保存缓冲中一段播放或暂停结束时的位置。
+/// 保存音箱缓冲中每段播放或暂停的起点和校时量。
 pub(super) struct Before {
+    at: Instant,
     until: Instant,
     position: f64,
     playing: bool,
+    error: f64,
+}
+
+// 限制校时速度，保证正常播放时高亮始终向前。
+const ADJUST: f64 = 0.25;
+
+fn residual(error: f64, elapsed: f64) -> f64 {
+    error.signum() * (error.abs() - elapsed.max(0.) * ADJUST).max(0.)
 }
 
 pub struct Playback {
@@ -16,6 +25,7 @@ pub struct Playback {
     pub playing: bool,
     pub change: Option<Instant>,
     pub(super) delay: Duration,
+    pub(super) error: f64,
 }
 
 impl Playback {
@@ -23,8 +33,15 @@ impl Playback {
         self.seconds.max(0.0)
     }
 
+    /// 把歌词时间换算成实际等待时间，校准完毕后恢复原速。
+    pub fn wait(&self, distance: f64) -> Duration {
+        let rate = 1. + self.error.signum() * ADJUST;
+        let adjusting = (distance / rate).min(self.error.abs() / ADJUST);
+        Duration::from_secs_f64(adjusting + (distance - adjusting * rate).max(0.))
+    }
+
     pub fn next_second(&self) -> u64 {
-        ((self.position().floor() + 1.0 - self.seconds) * 1000.0).ceil() as u64
+        (self.wait(self.position().floor() + 1.0 - self.seconds).as_secs_f64() * 1000.0).ceil() as u64
     }
 }
 
@@ -55,11 +72,20 @@ impl State {
             while self.buffered.front().is_some_and(|b| new.at.duration_since(b.until) >= Duration::from_secs(10)) {
                 self.buffered.pop_front();
             }
-            let elapsed = if old.playing { new.at.duration_since(old.at).as_secs_f64() } else { 0.0 };
-            self.buffered.push_back(Before { until: new.at, position: old.position + elapsed, playing: old.playing });
+            self.buffered.push_back(Before { at: old.at, until: new.at, position: old.position, playing: old.playing, error: self.clock_error });
         } else {
             self.buffered.clear();
         }
+        // 只校准同一首网易云歌曲的连续播放，切歌、暂停和跳转沿用原始位置。
+        self.clock_error = same
+            .filter(|(a, b)| a.playing && b.playing && a.netease.is_some() && a.netease == b.netease)
+            .map(|(old, new)| {
+                let elapsed = new.at.duration_since(old.at).as_secs_f64();
+                let shown = old.position + elapsed - residual(self.clock_error, elapsed);
+                new.position - shown
+            })
+            .filter(|error| error.abs() < 1.)
+            .unwrap_or(0.);
         self.track = next;
     }
 
@@ -67,10 +93,11 @@ impl State {
     pub fn seek_track(&mut self, to: f64, at: Instant) {
         let Some(t) = &mut self.track else { return };
         (t.position, t.at) = (to, at);
+        self.clock_error = 0.;
         self.spectrum.reset(at);
         self.buffered.clear();
         if self.homepod.streaming() {
-            self.buffered.push_back(Before { until: at, position: to, playing: false });
+            self.buffered.push_back(Before { at, until: at, position: to, playing: false, error: 0. });
         }
     }
 
@@ -78,20 +105,20 @@ impl State {
         self.playback_at(t, Instant::now())
     }
 
-    fn playback_at(&self, t: &Track, now: Instant) -> Playback {
+    pub(crate) fn playback_at(&self, t: &Track, now: Instant) -> Playback {
         let delay = self.music_delay(t);
-        let (seconds, playing, change) = if let Some(b) = self.buffered.iter().find(|b| b.until + delay > now) {
-            let end = b.until + delay;
-            let left = if b.playing { (end - now).as_secs_f64() } else { 0.0 };
-            (b.position - left, b.playing, Some(end))
+        let (at, position, playing, error, change) = if let Some(b) = self.buffered.iter().find(|b| b.until + delay > now) {
+            (b.at, b.position, b.playing, b.error, Some(b.until + delay))
         } else {
-            let elapsed = if t.playing { now.duration_since(t.at).as_secs_f64() - delay.as_secs_f64() } else { 0.0 };
-            (t.position + elapsed, t.playing, None)
+            (t.at, t.position, t.playing, self.clock_error, None)
         };
+        let elapsed = if playing { now.duration_since(at).as_secs_f64() - delay.as_secs_f64() } else { 0. };
+        let error = residual(error, elapsed);
+        let seconds = position + elapsed - error;
         if t.duration > 0.0 && seconds >= t.duration {
-            return Playback { seconds: t.duration, playing: false, change, delay };
+            return Playback { seconds: t.duration, playing: false, change, delay, error: 0. };
         }
-        Playback { seconds, playing, change, delay }
+        Playback { seconds, playing, change, delay, error }
     }
 }
 
@@ -118,6 +145,60 @@ mod tests {
 
     fn close(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    }
+
+    #[test]
+    fn netease_lyrics_follow_clock_corrections_without_skipping_or_rewinding() {
+        let mut st = state();
+        let mut t = track("cloudmusic.exe", true);
+        t.at -= Duration::from_secs(10);
+        t.netease = Some(smooth_core::netease::Recording { id: 7, started_ms: 1, duration: t.duration });
+        let ms = |n| t.at + Duration::from_millis(n);
+        let lines = smooth_core::lyrics::parse("[00:00.8]甲乙丙丁\n[00:01.2]戊己");
+        let lyric = |clock: Playback| {
+            let p = smooth_core::lyrics::progress(&lines, clock.seconds, t.duration);
+            (p.index, p.from)
+        };
+        st.set_track(Some(t.clone()));
+        for (time, position, expected) in [(1000, 0.5, 1.), (1200, 1.5, 1.15), (1400, 1.55, 1.4)] {
+            let before = at(&st, ms(time));
+            let next = Track { at: ms(time), position, ..t.clone() };
+            assert_ne!(next, *st.track.as_ref().unwrap());
+            st.set_track(Some(next));
+            let clock = at(&st, ms(time));
+            close(clock.seconds, expected);
+            close(clock.seconds, before.seconds);
+            for distance in [0.075, 0.25, 1., 3.] {
+                close(at(&st, ms(time) + clock.wait(distance)).seconds, expected + distance);
+            }
+            assert_eq!(lyric(clock), lyric(before));
+        }
+        close(at(&st, ms(2200)).seconds, 2.35);
+        st.seek_track(0.9, ms(2300));
+        close(at(&st, ms(2300)).seconds, 0.9);
+        st.set_track(Some(Track { at: ms(2500), position: 35., ..t.clone() }));
+        close(at(&st, ms(2500)).seconds, 35.);
+        st.set_track(Some(Track { at: ms(2600), position: 34.8, playing: false, ..t.clone() }));
+        close(at(&st, ms(2800)).seconds, 34.8);
+    }
+
+    #[test]
+    fn netease_clock_correction_reaches_homepod_with_the_audio() {
+        let mut st = music();
+        let mut t = st.track.clone().unwrap();
+        t.netease = Some(smooth_core::netease::Recording { id: 7, started_ms: 1, duration: t.duration });
+        st.track = Some(t.clone());
+        let ms = |n| t.at + Duration::from_millis(n);
+        st.set_track(Some(Track { at: ms(1000), position: 0.5, ..t.clone() }));
+        st.set_track(Some(Track { at: ms(1200), position: 1.5, ..t.clone() }));
+        close(at(&st, ms(1500)).seconds, 0.968);
+        close(at(&st, ms(1532)).seconds, 1.);
+        close(at(&st, ms(1632)).seconds, 1.075);
+        close(at(&st, ms(1732)).seconds, 1.15);
+        close(at(&st, ms(1832)).seconds, 1.275);
+        st.seek_track(0.1, ms(1900));
+        close(at(&st, ms(2100)).seconds, 0.1);
+        close(at(&st, ms(2532)).seconds, 0.2);
     }
 
     fn sync_spectrum(st: &mut State, now: Instant) {

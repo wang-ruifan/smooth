@@ -2,6 +2,7 @@
 use crate::lyrics::{self, Song};
 use serde_json::Value;
 
+mod timing;
 mod yrc;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -87,7 +88,7 @@ impl Recording {
         if lines.iter().filter(|l| !l.text.is_empty()).count() < 2 || lines.last()?.at > self.duration + 3.0 {
             return None;
         }
-        Some(Song { duration: self.duration, lines: lines.into() })
+        Some(Song { duration: self.duration, lines: timing::prepare(lines, self.duration).into() })
     }
 }
 
@@ -217,7 +218,66 @@ mod tests {
                 "yrc": {"lyric": format!("[1100,1800](1100,200,0)甲(1300,1600,0)乙\n{invalid}")}
             });
             let song = r.lyrics(&data.to_string()).unwrap();
-            assert_eq!(song.lines, lyrics::parse("[00:01]甲乙\n[00:03]丙丁").into());
+            assert_eq!(song.lines.len(), 2);
+            assert_eq!(lyrics::progress(&song.lines, 1.2, r.duration).next, Some(1.3));
+            assert_eq!((song.lines[1].at, song.lines[1].text.as_str()), (3., "丙丁"));
         }
+    }
+
+    #[test]
+    fn netease_keeps_the_last_note_and_skips_fleeting_breaks() {
+        let r = Recording { id: 7, started_ms: 1, duration: 14. };
+        let data = r#"{
+            "code":200,
+            "lrc":{"lyric":"[00:01]甲乙\n[00:02.20]\n[00:04]丙丁\n[00:05.20]\n[00:09]戊己\n[00:11.979]\n[00:12]庚辛"},
+            "yrc":{"lyric":"[1000,3000](1000,500,0)甲(1500,2400,0)乙\n[4000,5000](4000,500,0)丙(4500,1500,0)丁"}
+        }"#;
+        let song = r.lyrics(data).unwrap();
+        let at = |t| lyrics::progress(&song.lines, t, r.duration);
+        assert_eq!(song.lines.iter().map(|l| l.at).collect::<Vec<_>>(), [1., 4., 6., 9., 12.]);
+        assert_eq!((at(2.7).text, at(2.7).fraction), ("甲乙", 0.5));
+        assert_eq!((at(3.95).text, at(3.95).fraction), ("甲乙", 1.));
+        assert_eq!((at(5.9).text, at(6.).text), ("丙丁", "..."));
+        assert_eq!((at(11.99).text, at(11.99).fraction, at(12.).text), ("戊己", 1., "庚辛"));
+    }
+
+    #[test]
+    fn netease_sweeps_shared_starts_and_punctuation_without_jumping() {
+        let r = Recording { id: 7, started_ms: 1, duration: 8. };
+        let data = r#"{"code":200,"yrc":{"lyric":"[1000,4000](1000,0,0)甲(1000,600,0)乙(1600,0,0)，(1600,400,0) (2000,500,0)丙(2500,2500,0)？\n[5000,3000](5000,0,0)丁(5500,2500,0)戊"}}"#;
+        let song = r.lyrics(data).unwrap();
+        let at = |t| lyrics::progress(&song.lines, t, r.duration);
+        assert_eq!((at(1.3).from, at(1.3).fraction, at(1.3).next), (0, 0.5, Some(2.)));
+        assert_eq!(&at(1.8).text[..at(1.8).sung], "甲乙， ");
+        assert_eq!(at(1.8).sung, at(2.).from);
+        assert_eq!(at(2.25).fraction, 0.5);
+        assert_eq!(at(2.5).text, "...");
+        assert_eq!((at(5.25).fraction, at(5.25).next), (0.5, Some(5.5)));
+    }
+
+    #[test]
+    fn netease_partial_timing_matches_the_nearest_repeated_line() {
+        let r = Recording { id: 7, started_ms: 1, duration: 10. };
+        let data = r#"{
+            "code":200,
+            "lrc":{"lyric":"[00:01]甲 乙\n[00:03]甲 乙\n[00:05]丙丁"},
+            "yrc":{"lyric":"[3100,1900](3100,300,0)甲，(3400,1600,0)乙"}
+        }"#;
+        let song = r.lyrics(data).unwrap();
+        assert_eq!(song.lines.iter().map(|l| l.at).collect::<Vec<_>>(), [1., 3.1, 5.]);
+        assert_eq!(lyrics::progress(&song.lines, 3.2, r.duration).next, Some(3.4));
+    }
+
+    #[test]
+    fn netease_estimates_words_from_the_recording_and_limits_long_tails() {
+        let r = Recording { id: 7, started_ms: 1, duration: 32. };
+        let data = r#"{"code":200,"lrc":{"lyric":"[00:00][00:03][00:06][00:09][00:12][00:15]甲乙丙\n[00:25]A test\n[00:29]𠮷，丁"}}"#;
+        let song = r.lyrics(data).unwrap();
+        let at = |t| lyrics::progress(&song.lines, t, r.duration);
+        assert_eq!((at(15.).next, at(16.).next), (Some(16.), Some(17.)));
+        assert_eq!((at(20.).text, at(20.).fraction), ("甲乙丙", 1.));
+        assert_eq!(at(25.).next, Some(26.));
+        assert_eq!(&at(26.1).text[at(26.1).from..at(26.1).sung], "test");
+        assert_eq!(&at(29.).text[..at(29.).sung], "𠮷，");
     }
 }

@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn spectrum_skips_missed_frames_and_stops_when_hidden() {
         let mut spectrum = Spectrum::default();
-        let clock = Playback { seconds: 5., playing: true, change: None, delay: Duration::from_millis(200) };
+        let clock = Playback { seconds: 5., playing: true, change: None, delay: Duration::from_millis(200), error: 0. };
         let start = Instant::now();
         let ms = |n| start + Duration::from_millis(n);
         spectrum.sync(Some(&clock), start);
