@@ -1858,10 +1858,6 @@ impl App {
             Msg::Downloaded(d) => self.downloaded(d),
             Msg::Dragged => self.drag_on(),
             Msg::Taken(yes) => self.taken(yes),
-            Msg::Unheard(id) => {
-                self.unanswered = None;
-                self.show(&id);
-            }
             Msg::NotOpened(name) => self.say(tr("That did not work"), &name),
             Msg::Dropped(all, after) => self.pin_dropped(&all, after.as_deref()),
             Msg::Icon(k, p) => {

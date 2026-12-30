@@ -17,13 +17,14 @@ use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
 
 mod native;
+mod wpn;
 
 /// 保留通知正文的原始点击参数。
 fn destination(sender: &str, xml: &str, group: &str, tag: &str) -> Option<Click> {
     let click = session(sender, group).map(Click::Open).or_else(|| click_named(xml, tag));
     if sender.eq_ignore_ascii_case(CODEX) {
         // 排除按钮动作，避免把关闭或批准当作打开对话。
-        if let Some(Click::Tell(words)) = &click {
+        if let Some(Click::Tell(words) | Click::Background(words)) = &click {
             if words.starts_with("type=action&") || words.contains("&action=") {
                 return None;
             }
@@ -173,18 +174,16 @@ fn ask(n: &UserNotification) -> Result<Note> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Activation {
-    /// 交给 Windows 处理原通知及其移除时机。
-    Windows,
-    /// 标记应用已接收点击，可以移除通知。
+    /// 标记系统已受理点击，可以移除通知。
     Delivered,
     /// 保留通知供用户重试。
     Unavailable,
 }
 
-/// 优先调用原生横幅，再尝试应用回调和通知中心。
-pub fn activate(note: &Note, known: &[Note]) -> Activation {
-    let current = read(known);
-    native::activate(note, current.as_deref().unwrap_or(known), || note.click.as_ref().is_some_and(|click| clicked(&note.aumid, click)))
+/// 仅按当前 Windows 记录激活原通知。
+pub fn activate(note: &Note, known: &[Note], open: impl FnOnce(&str) -> bool) -> Activation {
+    let Some(current) = read(known) else { return Activation::Unavailable };
+    native::activate(note, &current, open)
 }
 
 /// Tell a program which of its notifications was clicked, so that it can go to the right place, as the banners of Windows

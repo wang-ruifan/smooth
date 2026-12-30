@@ -83,8 +83,6 @@ pub enum Msg {
     Dragged,
     /// It has been let go; `true` when somebody took it.
     Taken(bool),
-    /// Nobody was there to hear of the click on a notification of that app.
-    Unheard(String),
     /// An app with that name could not open what was dropped on it.
     NotOpened(String),
     /// To be pinned to the bar behind that app, or first of all.

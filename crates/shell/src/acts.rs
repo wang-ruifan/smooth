@@ -445,7 +445,7 @@ impl App {
                 let note = self.st.note(id).cloned();
                 // After a while of focus: to the break that has begun, and to what came in the meantime.
                 let home = self.st.toast.as_ref().is_some_and(|t| t.note.id == id && t.to == To::Timer(true));
-                let native = note.as_ref().is_some_and(|n| n.id != 0 && n.click.is_some() && (n.tray.is_none() || matches!(n.click, Some(Click::Open(_) | Click::Tell(_)))));
+                let native = note.as_ref().is_some_and(|n| n.id != 0 && (n.tray.is_none() || matches!(n.click, Some(Click::Open(_) | Click::Tell(_) | Click::Background(_)))));
                 if !native {
                     self.dismiss(id);
                 }
@@ -850,31 +850,21 @@ impl App {
     }
     /// 先收起 Smooth 弹窗，保留 Windows 原通知直到点击送达。
     fn hand_over(&mut self, note: notify::Note) {
-        let sender = self.st.sender(&note);
         let known = self.st.notes.clone();
         let to = self.to.notes.clone();
         let tools = self.st.cfg.tools.clone();
-        let link = self.link.clone();
         self.st.toast.take_if(|t| t.note.id == note.id);
         self.dirty |= topic::NOTES;
-        self.expect();
         self.close(false);
         util::thread("click", move || {
-            use notify::Activation::*;
-            let result = match &note.click {
-                Some(Click::Open(url)) => {
-                    if url.starts_with("ms-screenclip:") {
-                        std::thread::sleep(Duration::from_millis(350));
-                    }
-                    if try_launch(&tools, url) { Delivered } else { Unavailable }
+            let result = notify::activate(&note, &known, |url| {
+                if url.starts_with("ms-screenclip:") {
+                    std::thread::sleep(Duration::from_millis(350));
                 }
-                _ => notify::activate(&note, &known),
-            };
+                try_launch(&tools, url)
+            });
             if let Some(to) = to {
-                let _ = to.send(if result == Delivered { notify::Cmd::Remove(note.id) } else { notify::Cmd::Look });
-            }
-            if result == Unavailable && !sender.is_empty() {
-                link.send(crate::jobs::Msg::Unheard(sender));
+                let _ = to.send(if result == notify::Activation::Delivered { notify::Cmd::Remove(note.id) } else { notify::Cmd::Look });
             }
         });
     }

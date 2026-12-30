@@ -146,6 +146,8 @@ pub enum Click {
     Open(String),
     /// The program that sent it gets these words back, and only that one knows what they mean.
     Tell(String),
+    /// 保留后台动作，避免启动前台窗口。
+    Background(String),
     /// It says nothing about clicks, but has this name, by which its program may know it.
     Named(String),
     /// 直接调用系统保留的通知正文。
@@ -155,10 +157,11 @@ pub enum Click {
 /// What a click on it does, if it says so.
 pub fn click(xml: &str) -> Option<Click> {
     let tag = head(xml)?;
-    let words = attr(tag, "launch").filter(|w| !w.is_empty())?;
+    let words = attr(tag, "launch").unwrap_or_default();
     match attr(tag, "activationType").unwrap_or_default().to_ascii_lowercase().as_str() {
-        "protocol" => is_link(&words).then_some(Click::Open(words)),
-        "" | "foreground" | "background" => Some(Click::Tell(words)),
+        "protocol" if !words.is_empty() => is_link(&words).then_some(Click::Open(words)),
+        "" | "foreground" if !words.is_empty() => Some(Click::Tell(words)),
+        "background" => Some(Click::Background(words)),
         _ => None,
     }
 }
@@ -456,6 +459,8 @@ mod tests {
             assert_eq!(click(x), None, "{x}");
         }
         // Only the program itself knows what this means.
+        assert_eq!(click(r#"<toast activationType="Background" launch="sync"/>"#), Some(Click::Background("sync".into())));
+        assert_eq!(click(r#"<toast activationType="background"/>"#), Some(Click::Background(String::new())));
         let tell = |l: &str| Some(Click::Tell(l.to_string()));
         assert_eq!(click(r#"<toast launch="ms-settings:printers"/>"#), tell("ms-settings:printers"));
         assert_eq!(click(r#"<toast activationType="Foreground" launch="action=open&amp;chat=7"/>"#), tell("action=open&chat=7"));

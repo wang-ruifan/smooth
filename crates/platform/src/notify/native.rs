@@ -1,235 +1,53 @@
-//! 调用 Windows 横幅和通知中心的正文操作。
-use super::Note;
-use crate::{util, wins};
-use std::thread::sleep;
-use std::time::{Duration, Instant};
-use windows::core::*;
-use windows::Win32::Foundation::HWND;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::UI::Accessibility::*;
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetForegroundWindow, IsWindowVisible};
+//! 核对 Windows 原通知，按编号和正文参数转发点击。
+use super::{wpn, Activation, Note};
+use smooth_core::toast::Click;
 
-type Element = IUIAutomationElement;
-const CENTER: &str = "ms-actioncenter:";
-
-/// 忽略系统排版添加的换行和空白。
-fn same(a: &str, b: &str) -> bool {
-    a.split_whitespace().eq(b.split_whitespace())
+/// 核对原始记录，防止同文通知、替换和编号复用导致误跳。
+fn current(note: &Note, all: &[Note]) -> bool {
+    note.id != 0
+        && !note.aumid.is_empty()
+        && !note.aumid.contains('\0')
+        && match &note.click {
+            Some(Click::Open(s) | Click::Tell(s) | Click::Named(s) | Click::Background(s)) => !s.contains('\0'),
+            Some(Click::Native) => true,
+            None => false,
+        }
+        && all.iter().any(|n| n.id == note.id && n.aumid == note.aumid && n.at == note.at && n.click == note.click && n.title == note.title && n.body == note.body)
 }
 
-/// 核对同一应用中重复通知的位置，避免误点另一条消息。
-struct Target<'a> {
-    note: &'a Note,
-    repeated: bool,
-    rank: usize,
-    count: usize,
+#[derive(Debug, PartialEq)]
+enum Body<'a> {
+    Link(&'a str),
+    Foreground(&'a str),
+    Background(&'a str),
+    Feedback(&'a str),
 }
 
-impl<'a> Target<'a> {
-    fn new(note: &'a Note, current: &[Note]) -> Option<Self> {
-        if note.id == 0 || (note.title.trim().is_empty() && note.body.trim().is_empty()) {
-            return None;
-        }
-        // 兼容未注册显示名称的桌面应用，要求标题和正文在系统列表中唯一。
-        let unnamed = note.app.trim().is_empty();
-        if unnamed && (note.title.trim().is_empty() || note.body.trim().is_empty()) {
-            return None;
-        }
-        let mut group: Vec<_> = current.iter().filter(|n| unnamed || same(&n.app, &note.app)).collect();
-        group.sort_by_key(|n| std::cmp::Reverse((n.at, n.id)));
-        let rank = group.iter().position(|n| n.id == note.id && n.at == note.at && n.aumid == note.aumid && n.click == note.click && n.title == note.title && n.body == note.body)? + 1;
-        let repeated = group.iter().any(|n| n.id != note.id && same(&n.title, &note.title) && same(&n.body, &note.body));
-        if repeated && (unnamed || group.iter().any(|n| n.aumid != note.aumid)) {
-            return None;
-        }
-        Some(Self { note, repeated, rank, count: group.len() })
-    }
-
-    fn matches(&self, sender: &str, title: &str, body: &str) -> bool {
-        self.sender(sender) && same(title, &self.note.title) && same(body, &self.note.body)
-    }
-
-    fn sender(&self, sender: &str) -> bool {
-        self.note.app.trim().is_empty() || same(sender, &self.note.app)
-    }
-
-    fn position(&self, rank: usize, count: usize) -> bool {
-        // 允许系统给满组的 20 条通知附加一个折叠项。
-        self.rank == rank && (self.count == count || (self.count == 20 && count == 21))
+fn body(click: &Click) -> Body<'_> {
+    match click {
+        Click::Open(url) => Body::Link(url),
+        Click::Background(args) => Body::Background(args),
+        // 保留 Electron 交给原通知实例处理的点击标签。
+        Click::Tell(args) if args.starts_with("type=click&tag=") => Body::Feedback(args),
+        Click::Tell(args) => Body::Foreground(args),
+        Click::Native | Click::Named(_) => Body::Feedback(""),
     }
 }
 
-/// 仅查询系统通知宿主，跳过已经收起的窗口。
-fn hosts() -> Vec<HWND> {
-    let mut out = Vec::new();
-    let mut prev = None;
-    while let Ok(h) = unsafe { FindWindowExW(None, prev, w!("Windows.UI.Core.CoreWindow"), None) } {
-        prev = Some(h);
-        if unsafe { IsWindowVisible(h).as_bool() } && !wins::cloaked(h) && util::process_path(wins::pid(h)).is_some_and(|p| util::file_stem(&p).eq_ignore_ascii_case("ShellExperienceHost")) {
-            out.push(h);
-        }
-    }
-    out
-}
+pub(super) fn activate(note: &Note, all: &[Note], open: impl FnOnce(&str) -> bool) -> Activation {
+    use Activation::*;
+    let Some(click) = note.click.as_ref().filter(|_| current(note, all)) else { return Unavailable };
+    let app = &note.aumid;
+    let args = match body(click) {
+        Body::Link(url) => return if open(url) { Delivered } else { Unavailable },
+        Body::Background(args) => return if wpn::dispatch(app, args, "background").unwrap_or(false) { Delivered } else { Unavailable },
+        Body::Foreground(args) if app.contains('!') && wpn::dispatch(app, args, "foreground").unwrap_or(false) => return Delivered,
+        Body::Foreground(args) | Body::Feedback(args) => args,
+    };
 
-struct Shell(IUIAutomation2);
-
-impl Shell {
-    fn new() -> Result<Self> {
-        unsafe {
-            let ui: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
-            ui.SetConnectionTimeout(500)?;
-            ui.SetTransactionTimeout(2000)?;
-            Ok(Self(ui))
-        }
-    }
-
-    fn find(&self, parent: &Element, id: &str, scope: TreeScope) -> Option<Element> {
-        unsafe {
-            let by_id = self.0.CreatePropertyCondition(UIA_AutomationIdPropertyId, &id.into()).ok()?;
-            parent.FindFirst(scope, &by_id).ok()
-        }
-    }
-
-    fn children(&self, parent: &Element, class: &str) -> Result<Vec<Element>> {
-        unsafe {
-            let by_class = self.0.CreatePropertyCondition(UIA_ClassNamePropertyId, &class.into())?;
-            let all = parent.FindAll(TreeScope_Children, &by_class)?;
-            (0..all.Length()?).map(|i| all.GetElement(i)).collect()
-        }
-    }
-
-    fn text(&self, item: &Element, id: &str) -> String {
-        self.find(item, id, TreeScope_Children).and_then(|e| unsafe { e.CurrentName().ok() }).map(|s| s.to_string()).unwrap_or_default()
-    }
-
-    fn root(&self, id: &str) -> Option<(HWND, Element)> {
-        hosts().into_iter().find_map(|h| {
-            let root = unsafe { self.0.ElementFromHandle(h).ok()? };
-            Some((h, self.find(&root, id, TreeScope_Descendants)?))
-        })
-    }
-
-    fn banner(&self, target: &Target) -> Option<Element> {
-        if target.repeated {
-            return None;
-        }
-        let (_, viewer) = self.root("ToastCenterScrollViewer")?;
-        let mut items =
-            self.children(&viewer, "FlexibleToastView").ok()?.into_iter().filter(|item| target.matches(&self.text(item, "SenderName"), &self.text(item, "Title"), &self.text(item, "MessageText")));
-        let item = items.next()?;
-        items.next().is_none().then_some(item)
-    }
-
-    /// 只展开对应应用分组，逐屏查找 Windows 延迟加载的通知。
-    fn row(&self, list: &Element, target: &Target) -> Result<Option<Element>> {
-        let scroll = unsafe { list.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId) }.ok();
-        let start = Instant::now();
-        if let Some(scroll) = &scroll {
-            if unsafe { scroll.CurrentVerticalScrollPercent()? } > 0.0 {
-                unsafe { scroll.SetScrollPercent(-1.0, 0.0)? };
-                sleep(Duration::from_millis(60));
-            }
-        }
-        let mut expanded = false;
-        let mut previous = None;
-        'page: while start.elapsed() < Duration::from_millis(1500) {
-            for group in self.children(list, "ListViewHeaderItem")? {
-                let sender = self.text(&group, "Title");
-                if !target.sender(&sender) {
-                    continue;
-                }
-                for item in self.children(&group, "ListViewItem")? {
-                    if !target.matches(&sender, &self.text(&item, "Title"), &self.text(&item, "Content")) {
-                        continue;
-                    }
-                    let number = |id| unsafe { item.GetCurrentPropertyValue(id).ok().and_then(|v| i32::try_from(&v).ok()).unwrap_or(0).max(0) as usize };
-                    if !target.repeated || target.position(number(UIA_PositionInSetPropertyId), number(UIA_SizeOfSetPropertyId)) {
-                        return Ok(Some(item));
-                    }
-                }
-                if !expanded && !target.note.app.trim().is_empty() {
-                    let pattern = unsafe { group.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)? };
-                    if unsafe { pattern.CurrentExpandCollapseState()? } == ExpandCollapseState_Collapsed {
-                        unsafe { pattern.Expand()? };
-                        expanded = true;
-                        sleep(Duration::from_millis(80));
-                        continue 'page;
-                    }
-                }
-            }
-            let Some(scroll) = &scroll else { break };
-            let pct = unsafe { scroll.CurrentVerticalScrollPercent()? };
-            if !(0.0..100.0).contains(&pct) || previous == Some(pct) {
-                break;
-            }
-            previous = Some(pct);
-            unsafe { scroll.Scroll(ScrollAmount_NoAmount, ScrollAmount_LargeIncrement)? };
-            sleep(Duration::from_millis(60));
-        }
-        Ok(None)
-    }
-
-    fn center(&self, target: &Target) -> bool {
-        let mut center = self.root("NotificationCenterGrid");
-        let opened = center.is_none();
-        if opened && !util::open(CENTER) {
-            return false;
-        }
-        let start = Instant::now();
-        let mut host = None;
-        while start.elapsed() < Duration::from_secs(2) {
-            if let Some((h, grid)) = center.take() {
-                if opened && host.is_none() {
-                    // 等待系统完成展开动画，避免点击被动画吞掉。
-                    sleep(Duration::from_millis(300));
-                }
-                host = Some(h);
-                if let Some(list) = self.find(&grid, "MainListView", TreeScope_Descendants) {
-                    if let Ok(Some(item)) = self.row(&list, target) {
-                        return invoke(&item, target);
-                    }
-                }
-            } else if host.is_some() {
-                // 停止操作已经收起的通知中心。
-                return false;
-            }
-            // 等待刚到达的通知加入分组。
-            sleep(Duration::from_millis(80));
-            center = self.root("NotificationCenterGrid");
-        }
-        if opened && center.is_some_and(|(h, _)| Some(h) == host && unsafe { GetForegroundWindow() } == h && !wins::cloaked(h)) {
-            util::open(CENTER);
-        }
-        false
-    }
-}
-
-/// 只调用整条通知，禁止调用子按钮。
-fn invoke(item: &Element, target: &Target) -> bool {
-    let Ok(action) = (unsafe { item.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId) }) else { return false };
-    if unsafe { action.Invoke() }.is_ok() {
-        return true;
-    }
-    // 避免系统执行点击后销毁控件，导致重复转发。
-    let note = target.note;
-    super::read(std::slice::from_ref(note)).is_some_and(|rows| !rows.iter().any(|n| n.id == note.id && n.aumid == note.aumid && n.at == note.at))
-}
-
-pub(super) fn activate(note: &Note, current: &[Note], direct: impl FnOnce() -> bool) -> super::Activation {
-    use super::Activation::*;
-    if !current.iter().any(|n| n.id == note.id && n.aumid == note.aumid && n.at == note.at && n.click == note.click) {
-        return Unavailable;
-    }
-    let target = Target::new(note, current);
-    let shell = target.as_ref().and_then(|_| Shell::new().ok());
-    let lookup = shell.as_ref().zip(target.as_ref());
-    if lookup.is_some_and(|(ui, t)| ui.banner(t).is_some_and(|item| invoke(&item, t))) {
-        Windows
-    } else if direct() {
+    // 优先使用已注册的接收方，系统回传接口只确认请求已入队。
+    if super::clicked(app, click) || wpn::report(note, args).is_ok() {
         Delivered
-    } else if lookup.is_some_and(|(ui, t)| ui.center(t)) {
-        Windows
     } else {
         Unavailable
     }
@@ -258,109 +76,142 @@ mod tests {
 
     #[test]
     fn codex_and_dingtalk_use_their_own_notification_body() {
-        let all = [note(1, "ChatGPT", CODEX), note(2, "钉钉", "ali.dingtalk.release")];
-        for n in &all {
-            let target = Target::new(n, &all).unwrap();
-            assert!(!target.repeated);
-            assert!(target.matches(&n.app, "进度", "处理\r\n完成"));
-            assert!(!target.matches("其他", "进度", "处理\n完成"));
-            assert!(!target.matches(&n.app, "进度", "处理"));
-            assert!(!target.matches(&n.app, "进度", "关闭"));
-        }
+        let codex = note(1, "ChatGPT", CODEX);
+        let ding = Note { click: Some(Click::Tell("open=chat&message=2".into())), ..note(2, "钉钉", "ali.dingtalk.release") };
+        let all = [codex.clone(), ding.clone()];
+        assert!(current(&codex, &all));
+        assert!(current(&ding, &all));
+        assert!(!current(&Note { aumid: ding.aumid.clone(), ..codex.clone() }, &all));
+        assert_eq!(body(codex.click.as_ref().unwrap()), Body::Feedback("type=click&tag=1"));
+        assert_eq!(body(ding.click.as_ref().unwrap()), Body::Foreground("open=chat&message=2"));
+        assert_eq!(body(&Click::Native), Body::Feedback(""));
+        assert_eq!(body(&Click::Named("tag-only".into())), Body::Feedback(""));
     }
 
     #[test]
-    fn unnamed_desktop_senders_require_a_unique_full_message() {
-        let item = note(11, "", "ali.dingtalk.release");
-        let target = Target::new(&item, std::slice::from_ref(&item)).unwrap();
-        assert!(target.matches("钉钉", "进度", "处理\n完成"));
-        assert!(Target::new(&item, &[item.clone(), note(12, "ChatGPT", CODEX)]).is_none());
-    }
-
-    #[test]
-    fn codex_repeated_messages_require_the_original_position() {
-        let mut all = [note(10, "ChatGPT", CODEX), note(11, "ChatGPT", CODEX)];
-        let first = Target::new(&all[0], &all).unwrap();
-        assert!(first.repeated);
-        assert!(!first.position(0, 0));
-        assert!(!first.position(1, 2));
-        assert!(!first.position(2, 3));
-        assert!(first.position(2, 2));
-        all[1].aumid = "Other.App".into();
-        assert!(Target::new(&all[0], &all).is_none());
-    }
-
-    #[test]
-    fn full_groups_allow_the_extra_windows_row_but_keep_the_exact_index() {
-        let all: Vec<_> = (1..=20).map(|i| note(i, "ChatGPT", CODEX)).collect();
-        let target = Target::new(&all[0], &all).unwrap();
-        assert!(target.position(20, 21));
-        assert!(!target.position(19, 21));
-        assert!(!target.position(20, 19));
+    fn codex_repeated_messages_require_the_original_id_and_arguments() {
+        let first = note(10, "ChatGPT", CODEX);
+        let second = note(11, "ChatGPT", CODEX);
+        let all = [second.clone(), first.clone()];
+        assert!(current(&first, &all));
+        assert!(current(&second, &all));
+        assert!(!current(&first, std::slice::from_ref(&second)));
+        assert!(!current(&Note { click: second.click.clone(), ..first }, &all));
     }
 
     #[test]
     fn reject_missing_or_replaced_notifications() {
         let n = note(1, "钉钉", "ali.dingtalk.release");
-        assert_eq!(activate(&n, &[], || panic!("禁止转发过期点击")), super::super::Activation::Unavailable);
-        assert!(Target::new(&n, &[]).is_none());
-        for changed in [Note { at: 101, ..n.clone() }, Note { id: 2, ..n.clone() }, Note { click: Some(Click::Named("new".into())), ..n.clone() }, Note { body: "新消息".into(), ..n.clone() }] {
-            assert!(Target::new(&n, &[changed]).is_none());
+        let changed = [
+            Note { at: 101, ..n.clone() },
+            Note { id: 2, ..n.clone() },
+            Note { click: Some(Click::Named("new".into())), ..n.clone() },
+            Note { title: "已更新".into(), ..n.clone() },
+            Note { body: "新消息".into(), ..n.clone() },
+        ];
+        for all in [&[][..], &changed[..]] {
+            assert_eq!(activate(&n, all, |_| panic!("禁止转发过期点击")), Activation::Unavailable);
         }
+        let blocked = Note { click: None, ..n.clone() };
+        assert_eq!(activate(&blocked, std::slice::from_ref(&blocked), |_| panic!("禁止打开来源窗口")), Activation::Unavailable);
+        assert!(!current(&note(0, "ChatGPT", CODEX), &[note(0, "ChatGPT", CODEX)]));
     }
 
     #[test]
-    #[ignore = "需要交互式 Windows 桌面、当前 Codex 对话和本机测试通知来源"]
-    fn windows_invokes_live_and_saved_toasts() -> Result<()> {
+    fn only_explicit_links_can_launch_a_url_and_background_stays_in_background() {
+        assert_eq!(body(&Click::Tell("example://open".into())), Body::Foreground("example://open"));
+        assert_eq!(body(&Click::Background("sync".into())), Body::Background("sync"));
+        let n = Note { click: Some(Click::Open("https://example.com".into())), ..note(9, "Chat", "Chat.App") };
+        assert_eq!(activate(&n, &[], |_| panic!("链接已过期")), Activation::Unavailable);
+        assert_eq!(activate(&n, std::slice::from_ref(&n), |url| url == "https://example.com"), Activation::Delivered);
+        assert_eq!(activate(&n, std::slice::from_ref(&n), |_| false), Activation::Unavailable);
+    }
+
+    #[test]
+    #[ignore = "需要交互式 Windows 桌面和本机测试通知来源"]
+    fn windows_invokes_live_and_saved_toasts() -> windows::core::Result<()> {
+        use crate::{util, wins};
+        use std::cell::Cell;
+        use std::thread::sleep;
+        use std::time::Duration;
+        use windows::core::*;
         use windows::Data::Xml::Dom::XmlDocument;
         use windows::Foundation::TypedEventHandler;
+        use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-        use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+        use windows::Win32::UI::Accessibility::*;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::UI::Notifications::{Management::UserNotificationListener, ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
+
+        thread_local! {
+            static SHELL_SHOWN: Cell<bool> = const { Cell::new(false) };
+            static FOCUS_CHANGED: Cell<bool> = const { Cell::new(false) };
+        }
+        unsafe extern "system" fn watch(_: HWINEVENTHOOK, event: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+            if event == EVENT_SYSTEM_FOREGROUND {
+                FOCUS_CHANGED.set(true);
+            } else if obj == OBJID_WINDOW.0
+                && child == 0
+                && wins::class(h) == "Windows.UI.Core.CoreWindow"
+                && util::process_path(wins::pid(h)).is_some_and(|p| util::file_stem(&p).eq_ignore_ascii_case("ShellExperienceHost"))
+            {
+                SHELL_SHOWN.set(true);
+            }
+        }
+
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
         let app = std::env::var("SMOOTH_TEST_TOAST_AUMID").unwrap();
-        let thread = std::env::var("CODEX_THREAD_ID").unwrap();
-        assert!(thread.len() == 36 && thread.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'));
         let source = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(&app))?;
-        let ui = Shell::new()?;
-        for live in [true, false] {
+        let listener = UserNotificationListener::Current()?;
+        for (index, delay) in [700, 700, 12500].into_iter().enumerate() {
             let xml = XmlDocument::new()?;
-            let key = format!("smooth-{}-{}", std::process::id(), u8::from(live));
-            let action = if live { format!(r#"launch="{key}""#) } else { format!(r#"activationType="protocol" launch="codex://threads/{thread}""#) };
+            let key = format!("wpn-{}-{index}", std::process::id());
+            let args = if index == 0 { format!("open=chat&message={key}") } else { format!("type=click&tag={key}") };
+            let escaped = args.replace('&', "&amp;");
             xml.LoadXml(&HSTRING::from(format!(
-                r#"<toast {action}><visual><binding template="ToastGeneric"><text>Smooth 通知测试</text><text>{key}</text></binding></visual><audio silent="true"/></toast>"#
+                r#"<toast launch="{escaped}"><visual><binding template="ToastGeneric"><text>Smooth 通知测试</text><text>{key}</text></binding></visual><audio silent="true"/></toast>"#
             )))?;
             let toast = ToastNotification::CreateToastNotification(&xml)?;
             toast.SetTag(&HSTRING::from(&key))?;
-            toast.SetSuppressPopup(!live)?;
+            toast.SetSuppressPopup(index == 1)?;
             let (tx, rx) = std::sync::mpsc::channel();
-            let token = toast.Activated(&TypedEventHandler::new(move |_, _| {
-                let _ = tx.send(());
+            let token = toast.Activated(&TypedEventHandler::new(move |_, event: Ref<IInspectable>| {
+                let parsed = event.ok()?.cast::<ToastActivatedEventArgs>()?.Arguments()?.to_string();
+                let _ = tx.send(parsed);
                 Ok(())
             }))?;
             source.Show(&toast)?;
-            sleep(Duration::from_millis(650));
+            sleep(Duration::from_millis(delay));
             let all = super::super::read(&[]).unwrap_or_default();
-            let target = all.iter().find(|n| n.aumid == app && n.body == key).and_then(|n| Target::new(n, &all));
-            let invoked = target.as_ref().is_some_and(|t| if live { ui.banner(t).is_some_and(|item| invoke(&item, t)) } else { ui.center(t) });
-            let heard = if live {
-                rx.recv_timeout(Duration::from_secs(3)).is_ok()
-            } else {
-                (0..35).any(|_| {
-                    sleep(Duration::from_millis(100));
-                    let front = unsafe { GetForegroundWindow() };
-                    util::process_path(wins::pid(front)).is_some_and(|p| matches!(util::file_stem(&p).as_str(), "ChatGPT" | "Codex"))
-                        && super::super::read(&all).is_some_and(|rows| rows.iter().all(|n| n.body != key))
-                })
+            let Some(note) = all.iter().find(|n| n.aumid == app && n.body == key) else {
+                let _ = source.Hide(&toast);
+                panic!("未找到测试通知");
             };
-            if !heard {
-                let saved = super::super::read(&all).is_some_and(|rows| rows.iter().any(|n| n.body == key));
-                eprintln!("调用结果 {invoked}，通知仍在系统列表 {saved}，通知中心仍打开 {}", ui.root("NotificationCenterGrid").is_some());
+            let hooks = [EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_SHOW, EVENT_OBJECT_UNCLOAKED].map(|e| unsafe { SetWinEventHook(e, e, None, Some(watch), 0, 0, WINEVENT_OUTOFCONTEXT) });
+            let before = wins::foreground();
+            let result = super::super::activate(note, &all, |_| false);
+            if result == Activation::Delivered {
+                let _ = listener.RemoveNotification(note.id);
+            }
+            let heard = rx.recv_timeout(Duration::from_secs(3));
+            sleep(Duration::from_millis(400));
+            unsafe {
+                let mut m = MSG::default();
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+                for hook in hooks {
+                    assert!(UnhookWinEvent(hook).as_bool());
+                }
             }
             let _ = source.Hide(&toast);
             toast.RemoveActivated(token)?;
-            assert!(target.is_some(), "未找到系统通知");
-            assert!(invoked, "未调用正文，横幅模式 {live}");
-            assert!(heard, "未收到系统点击，横幅模式 {live}");
+            assert_eq!(result, Activation::Delivered);
+            assert_eq!(heard.as_deref(), Ok(args.as_str()), "第 {index} 条的点击参数");
+            assert!(rx.try_recv().is_err(), "重复回调");
+            assert!(!SHELL_SHOWN.get(), "通知中心闪出");
+            assert!(!FOCUS_CHANGED.get(), "前台发生切换");
+            assert_eq!(wins::foreground(), before);
         }
         Ok(())
     }
