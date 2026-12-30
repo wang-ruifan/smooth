@@ -892,8 +892,18 @@ impl Page {
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw.turns() { (0.5, 0.5) } else { edge.anchor() };
+                        let spin = matches!(s.draw, Drawn::Refresh(_));
+                        let ground = if spin || s.draw.turns() { (0.5, 0.5) } else { edge.anchor() };
                         l.visual.SetCenterPoint(Vector3 { X: r.w * ground.0, Y: r.h * ground.1, Z: 0.0 })?;
+                        if spin {
+                            let c = &cx.gfx.compositor;
+                            let a = c.CreateScalarKeyFrameAnimation()?;
+                            a.InsertKeyFrame(0.0, 0.0)?;
+                            a.InsertKeyFrameWithEasingFunction(1.0, 360.0, &c.CreateLinearEasingFunction()?)?;
+                            a.SetDuration(span(Duration::from_secs(1)))?;
+                            a.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                            l.visual.StartAnimation(h!("RotationAngleInDegrees"), &a)?;
+                        }
                     }
                     if fresh && s.magnify {
                         let ground = edge.anchor();
@@ -917,6 +927,12 @@ impl Page {
         }
         let out = cx.motion.popover();
         for (_, l) in old {
+            if matches!(l.sprite.draw, Drawn::Refresh(_)) {
+                if let Some((holder, _)) = &l.pic {
+                    kids.Remove(holder)?;
+                }
+                continue;
+            }
             let v: Visual = match (&l.pic, &l.dot) {
                 (Some((holder, l)), _) => {
                     zoom(&l.visual, None, 0.4, out)?;
@@ -1422,6 +1438,32 @@ fn hover_neighbors(a: Rect, r: Rect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_update_reuses_the_spinner_and_removes_it_without_fading() {
+        use crate::ui::tests::{screen, state, Easel};
+        let easel = Easel::new();
+        let st = state();
+        let gfx = &easel.gfx;
+        let lens = Lens::new(gfx).unwrap();
+        let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: screen(1080.0), scale: 1.25, lens: &lens };
+        let glass = Glass::new(gfx, (640.0, 900.0)).unwrap();
+        let mut page = Page::new(&cx, &glass).unwrap();
+        let r = rect(366.0, 28.0, 30.0, 30.0);
+        page.out.sprites.push(Sprite { key: "home-update".into(), r, draw: Drawn::Refresh(st.pal.accent), badge: None, magnify: false });
+        page.sprites(&cx).unwrap();
+        let icon = page.sprites["home-update"].pic.as_ref().unwrap().1.visual.clone();
+        let center = icon.CenterPoint().unwrap();
+        let pixels = px(r, cx.scale);
+        assert_eq!((center.X, center.Y), (pixels.w / 2.0, pixels.h / 2.0));
+        page.sprites(&cx).unwrap();
+        assert_eq!(page.sprites["home-update"].pic.as_ref().unwrap().1.visual, icon);
+        page.out.sprites.clear();
+        page.sprites(&cx).unwrap();
+        assert_eq!(page.above.Children().unwrap().Count().unwrap(), 0);
+        assert!(page.gone.is_empty());
+    }
+
     #[test]
     fn codex_indicator_keeps_its_animation_until_the_pattern_changes() {
         use crate::ui::tests::{screen, state, Easel};

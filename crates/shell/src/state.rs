@@ -516,6 +516,15 @@ pub struct Update {
     pub stage: Stage,
     /// When GitHub answered last, in local time.
     pub looked: Option<i64>,
+    pub check: CheckFeedback,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CheckFeedback {
+    #[default]
+    Idle,
+    Waiting,
+    Current,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Stage {
@@ -530,6 +539,37 @@ pub enum Stage {
     Failed(String),
 }
 impl Update {
+    pub fn checking(&self) -> bool {
+        self.stage == Stage::Looking || self.check == CheckFeedback::Waiting
+    }
+
+    pub fn begin_check(&mut self) -> bool {
+        if self.busy() || self.checking() {
+            return false;
+        }
+        self.stage = Stage::Looking;
+        self.check = CheckFeedback::Waiting;
+        true
+    }
+
+    /// 等到本次查询全部完成后再显示对勾。
+    pub fn finish_check(&mut self, ok: bool, custom_pending: bool) {
+        if self.check != CheckFeedback::Waiting {
+            return;
+        }
+        if !ok || self.newer().is_some() || self.busy() || matches!(self.stage, Stage::Failed(_)) {
+            self.check = CheckFeedback::Idle;
+        } else if self.stage == Stage::Rest && !custom_pending {
+            self.check = CheckFeedback::Current;
+        }
+    }
+
+    pub fn clear_check(&mut self) {
+        if self.check == CheckFeedback::Current {
+            self.check = CheckFeedback::Idle;
+        }
+    }
+
     /// A version newer than this one.
     pub fn newer(&self) -> Option<&Release> {
         self.release.as_ref().filter(|r| r.version > Version::own())

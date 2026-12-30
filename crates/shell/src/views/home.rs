@@ -130,6 +130,39 @@ fn no_words(ui: &mut Ui, list: Rect) {
     ui.empty(list, g::TEXT, title, source);
 }
 
+fn update_button(ui: &mut Ui, b: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let u = &st.update;
+    let (label, act) = if let Some(r) = u.newer() {
+        ui.chosen(b, 15.0, 0.18);
+        ui.p.icon(g::DOWNLOAD, b, 14.0, c.accent);
+        (tr("Update to {}").replace("{}", &r.version.to_string()), Act::Open(What::Update))
+    } else if u.checking() || u.busy() {
+        if st.moves() && !st.saving() {
+            ui.out.sprites.push(Sprite { key: "home-update".into(), r: b, draw: Drawn::Refresh(c.accent), badge: None, magnify: false });
+        } else {
+            ui.p.icon(g::REFRESH, b, 14.0, c.accent);
+        }
+        let text = if u.busy() { tr("Fetching the new version") } else { tr("Looking for a new version…") };
+        (text.into(), Act::None)
+    } else if u.check == CheckFeedback::Current {
+        ui.p.icon(g::CHECK, b, 14.0, c.good);
+        (tr("This is the newest version").into(), Act::None)
+    } else {
+        ui.p.icon(g::REFRESH, b, 14.0, c.dim);
+        let text = match &u.stage {
+            Stage::Failed(e) => format!("{e} · {}", tr("Look again")),
+            _ => tr("Look for a new one").into(),
+        };
+        (text, Act::LookForUpdate)
+    };
+    let spot = ui.spot(b, &label, 15.0, act);
+    spot.tip = Some(label);
+    if matches!(spot.act, Act::None) {
+        spot.glow = None;
+    }
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let parts = parts(st, ui.ctx);
@@ -138,13 +171,8 @@ pub fn draw(ui: &mut Ui) {
     a.cut_top(12.0);
     let set = head.cut_right(36.0);
     ui.icon_button(set.center(34.0, 34.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
-    if let Some(r) = st.update.newer() {
-        let b = head.cut_right(36.0).center(30.0, 30.0);
-        ui.chosen(b, 15.0, 0.18);
-        ui.p.icon(g::DOWNLOAD, b, 14.0, c.accent);
-        ui.spot(b, &tr("Update to {}").replace("{}", &r.version.to_string()), 15.0, Act::Open(What::Update));
-        head.cut_right(8.0);
-    }
+    update_button(ui, head.cut_right(36.0).center(30.0, 30.0));
+    head.cut_right(8.0);
     let time = st.clock(minutes(st.now));
     let w = ui.p.measure(&time, 30.0, 600) + 6.0;
     ui.right(&time, head.cut_right(w), 30.0, 600, c.text);
@@ -729,6 +757,79 @@ mod tests {
     use crate::ui::tests::{screen, state, Easel};
     use smooth_core::config::Edge;
     use smooth_platform::notify::Note;
+
+    #[test]
+    fn home_update_keeps_one_slot_for_checking_current_and_download() {
+        use smooth_core::config::{Animations, Saving};
+        use smooth_core::release::{Release, Version};
+
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.look.animations = Animations::On;
+        st.cfg.look.saving = Saving::Never;
+        let ctx = screen(1080.0);
+        let paint = |st: &State| easel.draw(st, ctx, size(st, ctx), draw);
+        let idle = paint(&st);
+        let slot = idle.spots.iter().find(|s| matches!(s.act, Act::LookForUpdate)).unwrap();
+        let settings = idle.spots.iter().find(|s| matches!(s.act, Act::Open(What::Settings(Page::General)))).unwrap();
+        assert!(slot.r.right() <= settings.r.x);
+        assert_eq!(slot.tip.as_deref(), Some(tr("Look for a new one")));
+        let button = |out: &Out| {
+            assert!(out.spots.iter().any(|s| s.r == settings.r && matches!(s.act, Act::Open(What::Settings(Page::General)))));
+            out.spots.iter().find(|s| s.r == slot.r).unwrap().clone()
+        };
+
+        assert!(st.update.begin_check());
+        assert!(!st.update.begin_check());
+        let looking = paint(&st);
+        assert!(matches!(button(&looking).act, Act::None));
+        assert!(looking.sprites.iter().any(|s| s.r == slot.r && matches!(s.draw, Drawn::Refresh(_))));
+        st.cfg.look.saving = Saving::Always;
+        assert!(paint(&st).sprites.is_empty());
+        st.cfg.look.saving = Saving::Never;
+        st.cfg.look.animations = Animations::Off;
+        assert!(paint(&st).sprites.is_empty());
+
+        st.update.stage = Stage::Rest;
+        st.update.finish_check(true, true);
+        assert_eq!(button(&paint(&st)).label, tr("Looking for a new version…"));
+        st.update.finish_check(true, false);
+        assert_eq!(button(&paint(&st)).label, tr("This is the newest version"));
+        st.update.clear_check();
+        assert!(matches!(button(&paint(&st)).act, Act::LookForUpdate));
+
+        let version = Version(Version::own().0 + 1, 0, 0);
+        st.update.release = Some(Release { version, notes: vec![], url: String::new(), size: 1, sum: String::new(), page: String::new() });
+        let download = button(&paint(&st));
+        assert!(matches!(download.act, Act::Open(What::Update)));
+        assert!(download.tip.unwrap().contains(&version.to_string()));
+    }
+
+    #[test]
+    fn home_update_requires_success_from_each_requested_source() {
+        let mut u = Update::default();
+        u.finish_check(true, false);
+        assert_eq!(u.check, CheckFeedback::Idle);
+        for custom_ok in [true, false] {
+            assert!(u.begin_check());
+            u.clear_check();
+            assert_eq!(u.check, CheckFeedback::Waiting);
+            u.finish_check(custom_ok, false);
+            assert!(u.checking());
+            u.stage = Stage::Rest;
+            u.finish_check(true, false);
+            assert_eq!(u.check, if custom_ok { CheckFeedback::Current } else { CheckFeedback::Idle });
+        }
+        assert!(u.begin_check());
+        u.stage = Stage::Failed("offline".into());
+        u.finish_check(true, false);
+        assert_eq!(u.check, CheckFeedback::Idle);
+        assert!(u.begin_check());
+        u.stage = Stage::Fetching(0.5);
+        u.finish_check(false, false);
+        assert!(!u.begin_check());
+        assert_eq!(u.check, CheckFeedback::Idle);
+    }
 
     fn notes(n: u32) -> Vec<Note> {
         (1..=n)

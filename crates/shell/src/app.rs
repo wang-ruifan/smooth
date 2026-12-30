@@ -128,6 +128,7 @@ pub enum Tick {
     /// Is there a new version?
     Update,
     CustomUpdate,
+    ClearUpdateCheck,
     /// What an update has left behind can go.
     Clean,
     Save,
@@ -422,6 +423,7 @@ pub struct App {
     devices: Devices,
     /// About updates, from one run to the next.
     memory: Memory,
+    checking_release: bool,
     checking_custom: bool,
     custom_attempt: Option<(String, Instant)>,
     /// The pins the order of the apps was made for.
@@ -608,6 +610,7 @@ impl App {
             config_at,
             devices: Devices { watched: false, fresh: false, next: Instant::now() },
             memory: store::load(&crate::update::memory_file()),
+            checking_release: false,
             checking_custom: false,
             custom_attempt: None,
             pins_were: vec![],
@@ -1204,13 +1207,15 @@ impl App {
             }
             Tick::Update => {
                 if self.st.cfg.general.updates {
-                    if !self.st.update.busy() {
-                        crate::update::look(&self.link);
-                    }
+                    self.look_for_release();
                     self.after(Tick::Update, LOOK);
                 }
             }
             Tick::CustomUpdate => self.look_for_custom(),
+            Tick::ClearUpdateCheck => {
+                self.st.update.clear_check();
+                self.dirty |= topic::UPDATE;
+            }
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
@@ -2034,9 +2039,11 @@ impl App {
             Msg::Release(a) => self.newest(a),
             Msg::CustomHead(head) => {
                 self.checking_custom = false;
+                let current = head.as_deref().is_some_and(|id| Some(id) == crate::update::revision());
                 if let Some(commit) = head {
                     self.sync_custom(commit);
                 }
+                self.finish_update_check(current);
             }
             Msg::Review(status) => {
                 if st.update.busy() {
@@ -3636,10 +3643,9 @@ impl App {
         }
     }
     pub fn look_for_update(&mut self) {
-        if !self.st.update.busy() {
-            self.st.update.stage = Stage::Looking;
+        if self.st.update.begin_check() {
             self.dirty |= topic::UPDATE;
-            crate::update::look(&self.link);
+            self.look_for_release();
             self.custom_attempt = None;
             self.look_for_custom();
         }
@@ -3648,6 +3654,25 @@ impl App {
             self.later(Tick::Update, LOOK);
         }
     }
+    fn look_for_release(&mut self) {
+        if !self.checking_release && !self.st.update.busy() {
+            self.checking_release = true;
+            crate::update::look(&self.link);
+        }
+    }
+
+    fn finish_update_check(&mut self, ok: bool) {
+        let before = self.st.update.check;
+        self.st.update.finish_check(ok, self.checking_custom);
+        if self.st.update.check == before {
+            return;
+        }
+        if self.st.update.check == CheckFeedback::Current {
+            self.later(Tick::ClearUpdateCheck, 2000);
+        }
+        self.dirty |= topic::UPDATE;
+    }
+
     fn look_for_custom(&mut self) {
         if !self.st.cfg.general.updates || self.run.hands_off || crate::update::revision().is_none() {
             return;
@@ -3675,6 +3700,7 @@ impl App {
     }
 
     fn newest(&mut self, a: Answer) {
+        self.checking_release = false;
         let u = &mut self.st.update;
         if u.busy() {
             return;
@@ -3691,6 +3717,7 @@ impl App {
                 self.later(Tick::Update, 30 * 60_000);
             }
         }
+        self.finish_update_check(true);
         self.dirty |= topic::UPDATE;
         // Told once for each version, and not while somebody wants quiet. A later look tells it then.
         let Some(v) = self.st.update.newer().map(|r| r.version) else { return };
