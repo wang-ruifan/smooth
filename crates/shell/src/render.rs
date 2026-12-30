@@ -820,10 +820,16 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
                         let mut ui = Ui::new(p, &st, ctx);
                         views::draw(&mut ui, &what);
                         out = ui.done();
+                        paint_verse(p, &out, st.rtl);
                     });
                     if let Some((a, h)) = out.body {
                         p.clip(a);
-                        p.inner(rect(a.x, a.y, a.w, h), |p| views::body(&mut Ui::new(p, &st, ctx), &what));
+                        p.inner(rect(a.x, a.y, a.w, h), |p| {
+                            let mut ui = Ui::new(p, &st, ctx);
+                            views::body(&mut ui, &what);
+                            let body = ui.done();
+                            paint_verse(p, &body, st.rtl);
+                        });
                         p.unclip();
                     }
                     if let Some((a, h)) = out.day {
@@ -882,6 +888,14 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase, by: Maker::T3, within: vec![] }
 }
 
+fn paint_verse(p: &mut Painter, out: &Out, rtl: bool) {
+    if let Some((r, text, style)) = &out.verse {
+        p.mirror(rtl);
+        p.verse(text, if rtl { r.mirror(p.size.0) } else { *r }, *style);
+        p.mirror(false);
+    }
+}
+
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
     let shadow = if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 0.018 } else { 0.007 };
     for i in (1..=14).rev().filter(|_| shadow > 0.0) {
@@ -923,11 +937,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
             p.text(t, if st.rtl { r.mirror(p.size.0) } else { *r }, *s);
             p.mirror(false);
         }
-        if let Some((r, t, s)) = &out.verse {
-            p.mirror(st.rtl);
-            p.verse(t, if st.rtl { r.mirror(p.size.0) } else { *r }, *s);
-            p.mirror(false);
-        }
+        paint_verse(p, &out, st.rtl);
         if let Some(r) = out.caret {
             p.fill(r, 0.8, st.pal.accent);
         }
@@ -949,6 +959,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
                     }
                 }
                 let o = ui.done();
+                paint_verse(p, &o, st.rtl);
                 if let Some((r, c, pulse)) = o.pulse {
                     pulse.paint(p, r, c);
                 }

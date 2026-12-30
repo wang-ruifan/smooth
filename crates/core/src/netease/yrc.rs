@@ -29,7 +29,7 @@ fn row(s: &str) -> Option<(Line, f64)> {
         rest = after;
         text.push_str(if text.is_empty() { chunk.trim_start() } else { chunk });
         if !chunk.trim().is_empty() {
-            words.push(Word { at, end: text.trim_end().len() });
+            words.push(Word { at, until: stop, from: text.len() - chunk.trim_start().len(), end: text.trim_end().len() });
             end = stop;
         }
     }

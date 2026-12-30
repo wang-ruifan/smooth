@@ -354,9 +354,19 @@ impl<'a, 'p> Ui<'a, 'p> {
     pub fn style(size: f32, weight: u16, color: Color, align: Align) -> TextStyle {
         TextStyle { size, weight, align, color, wrap: false }
     }
-    pub fn verse_style(&self, size: f32, align: Align, sung: usize) -> VerseStyle {
-        let text = Self::style(size, 600, if sung == 0 { self.c.text } else { self.c.dim }, align);
-        VerseStyle { text, sung, highlight: self.c.accent }
+    pub fn verse_style(&self, size: f32, align: Align, lyric: &smooth_core::lyrics::Progress) -> VerseStyle {
+        let text = Self::style(size, 600, if lyric.sung == 0 { self.c.text } else { self.c.dim }, align);
+        let mut highlight = crate::views::bar::music_color(self.st);
+        if highlight != self.c.accent {
+            // 保留封面色相，调整亮度以适应深浅背景。
+            for _ in 0..16 {
+                if highlight.contrast(self.c.solid) >= 4.5 {
+                    break;
+                }
+                highlight = highlight.mix(if self.c.dark { Color::WHITE } else { Color::BLACK }, 0.08);
+            }
+        }
+        VerseStyle { text, from: lyric.from, sung: lyric.sung, fraction: lyric.fraction, remaining: lyric.remaining, highlight }
     }
     pub fn text(&self, s: &str, r: Rect, size: f32, weight: u16, color: Color) {
         self.p.text(s, r, Self::style(size, weight, color, Align::Left));
@@ -724,13 +734,62 @@ pub mod tests {
     }
 
     #[test]
+    fn lyric_highlight_follows_the_cover_and_keeps_light_themes_readable() {
+        use smooth_core::color::{accent, rgb};
+        use smooth_platform::image::Pixels;
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.look.album_colour = true;
+        let lyric = smooth_core::lyrics::Progress { sung: 3, ..Default::default() };
+        let color = |st: &State, align| {
+            easel
+                .draw(st, screen(1080.), (120., 30.), |ui| {
+                    ui.out.verse = Some((ui.p.area(), "甲".into(), ui.verse_style(14., align, &lyric)));
+                })
+                .verse
+                .unwrap()
+                .2
+                .highlight
+        };
+        assert_eq!(color(&st, Align::Center), st.pal.accent);
+        for bgra in [[60, 170, 255, 255], [190, 235, 60, 255]] {
+            let p = Pixels { w: 1, h: 1, bgra: bgra.into() };
+            let tint = accent(&p.rgba()).unwrap();
+            st.cover = Some((p.into(), Bitmap::new(1, 1, bgra.into()), Some(tint)));
+            st.colour(true, rgb(0x7788ff));
+            assert_eq!(color(&st, Align::Center), tint);
+            assert_eq!(color(&st, Align::Left), tint);
+            st.colour(false, rgb(0x7788ff));
+            let light = color(&st, Align::Left);
+            assert!(light.contrast(st.pal.solid) >= 4.5);
+            assert!((light.hsl().0 - tint.hsl().0).abs() < 0.01);
+        }
+        st.cfg.look.album_colour = false;
+        assert_eq!(color(&st, Align::Left), st.pal.accent);
+    }
+
+    #[test]
+    fn lyric_sweep_lights_up_a_single_glyph_gradually() {
+        use smooth_core::color::rgb;
+        let easel = Easel::new();
+        let lit = |fraction| {
+            let text = Ui::style(40., 600, rgb(0x00ff00), Align::Center);
+            let style = VerseStyle { text, from: 0, sung: 3, fraction, remaining: std::time::Duration::ZERO, highlight: rgb(0xff0000) };
+            let pixels = easel.gfx.offscreen(120, 60, 1., |p| p.verse("田", p.area(), style)).unwrap();
+            pixels.chunks_exact(4).filter(|px| px[2] > px[1]).count()
+        };
+        let counts = [0., 0.25, 0.5, 0.75, 1.].map(lit);
+        assert!(counts.windows(2).all(|n| n[0] < n[1]), "{counts:?}");
+    }
+
+    #[test]
     fn long_lyric_shows_the_highlight_and_keeps_it_inside_the_pill() {
         use smooth_core::color::rgb;
         let easel = Easel::new();
         let words = "甲乙丙丁戊己庚辛壬癸";
         let draw = |sung| {
             let text = Ui::style(16., 600, rgb(0x00ff00), Align::Center);
-            let style = VerseStyle { text, sung, highlight: rgb(0xff0000) };
+            let style = VerseStyle { text, from: 0, sung, fraction: 1., remaining: std::time::Duration::ZERO, highlight: rgb(0xff0000) };
             let pixels = easel.gfx.offscreen(100, 30, 1., |p| p.verse(words, rect(20., 0., 60., 30.), style)).unwrap();
             let (mut red, mut green) = (false, false);
             for (i, pixel) in pixels.chunks_exact(4).enumerate().filter(|(_, px)| px[3] > 0) {

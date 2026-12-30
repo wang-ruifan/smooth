@@ -1425,7 +1425,15 @@ impl State {
     /// 按实际出声时间定位当前行和已唱的字。
     pub fn lyric(&self) -> Option<lyrics::Progress<'_>> {
         let track = self.music()?;
-        Some(lyrics::progress(self.lyrics.as_ref()?, self.playback(track).seconds, track.duration))
+        let clock = self.playback(track);
+        let mut lyric = lyrics::progress(self.lyrics.as_ref()?, clock.seconds, track.duration);
+        if !self.moves() || self.saving() {
+            lyric.fraction = 1.;
+            lyric.remaining = Duration::ZERO;
+        } else if !clock.playing {
+            lyric.remaining = Duration::ZERO;
+        }
+        Some(lyric)
     }
     /// Is this a screen that tells about what is new?
     pub fn tells(&self, monitor: isize) -> bool {

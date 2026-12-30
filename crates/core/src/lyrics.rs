@@ -2,12 +2,15 @@
 use crate::search::encode;
 use serde_json::Value;
 use std::sync::Arc;
+use std::time::Duration;
 
 pub const PAUSE: &str = "...";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Word {
     pub at: f64,
+    pub until: f64,
+    pub from: usize,
     pub end: usize,
 }
 
@@ -36,44 +39,61 @@ impl Line {
     }
 
     /// 按整句时长均分每个字，空格和标点跟随前一个字。
-    fn estimate(&self, now: f64, until: f64) -> (usize, Option<f64>) {
+    fn estimate(&self, now: f64, until: f64) -> (Word, Option<f64>) {
         let letters = self.text.char_indices().filter(|(_, c)| c.is_alphanumeric());
         let count = letters.clone().count();
+        let mut word = Word { at: self.at, until, from: 0, end: self.text.len() };
         if count > 1 && until > self.at {
             let step = (until - self.at) / count as f64;
             for (i, (byte, _)) in letters.enumerate().skip(1) {
                 let at = self.at + step * i as f64;
                 if at > now {
-                    return (byte, Some(at));
+                    word.until = at;
+                    word.end = byte;
+                    return (word, Some(at));
                 }
+                word.at = at;
+                word.from = byte;
             }
         }
-        (self.text.len(), None)
+        (word, None)
     }
 }
 
+#[derive(Default)]
 pub struct Progress<'a> {
     pub index: Option<usize>,
     pub text: &'a str,
+    /// 标出当前字在整句中的字节范围。
+    pub from: usize,
     pub sung: usize,
+    pub fraction: f32,
+    pub remaining: Duration,
     pub next: Option<f64>,
 }
 
 /// 从播放位置直接计算高亮范围和下次刷新时间，支持倒退和跳转。
 pub fn progress(lines: &[Line], now: f64, duration: f64) -> Progress<'_> {
     let Some(i) = line_at(lines, now) else {
-        return Progress { index: None, text: PAUSE, sung: 0, next: lines.first().map(|l| l.at) };
+        return Progress { text: PAUSE, next: lines.first().map(|l| l.at), ..Default::default() };
     };
     let line = &lines[i];
     let next = lines.get(i + 1).map(|l| l.at);
-    let (sung, word) = if line.words.is_empty() {
+    if line.text.is_empty() {
+        return Progress { index: Some(i), text: PAUSE, next, ..Default::default() };
+    }
+    let (word, following) = if line.words.is_empty() {
         line.estimate(now, next.unwrap_or(duration))
     } else {
         let n = line.words.partition_point(|w| w.at <= now);
-        (line.words[..n].last().map_or(0, |w| w.end), line.words.get(n).map(|w| w.at))
+        (line.words[n.saturating_sub(1)], line.words.get(n).map(|w| w.at))
     };
-    let next = word.filter(|at| next.is_none_or(|end| *at < end)).or(next);
-    Progress { index: Some(i), text: line.display(), sung, next }
+    let next = following.filter(|at| next.is_none_or(|end| *at < end)).or(next);
+    // 在字尾停住，遇到重叠的时间则在下一字开始前扫完。
+    let until = word.until.min(next.unwrap_or(duration));
+    let fraction = if until > word.at { ((now - word.at) / (until - word.at)).clamp(0., 1.) as f32 } else { 1. };
+    let remaining = Duration::try_from_secs_f64((until - now).max(0.)).unwrap_or_default();
+    Progress { index: Some(i), text: line.display(), from: word.from, sung: word.end, fraction, remaining, next }
 }
 
 /// One recording of a song.
@@ -201,6 +221,17 @@ mod tests {
         assert_eq!(at(5.9), ("甲， 乙", Some(6.)));
         assert_eq!(at(9.), ("a\u{301}", Some(10.5)));
         assert_eq!(at(10.5), ("a\u{301}𠮷", None));
+    }
+
+    #[test]
+    fn lyric_sweep_interpolates_between_estimated_character_boundaries() {
+        let lines = parse("[00:02]甲乙\n[00:06]♪\n[00:08]丙");
+        let at = |t| progress(&lines, t, 10.);
+        assert_eq!((at(2.).fraction, at(3.).fraction, at(3.5).fraction), (0., 0.5, 0.75));
+        assert_eq!((at(4.).from, at(4.).sung, at(4.).fraction), (3, 6, 0.));
+        assert_eq!(at(5.).remaining, Duration::from_secs(1));
+        assert_eq!(at(6.).remaining, Duration::ZERO);
+        assert_eq!(at(9.).fraction, 0.5);
     }
     #[test]
     fn asks_for_the_song_itself() {

@@ -569,7 +569,7 @@ pub fn body(ui: &mut Ui) {
                 }
                 let area = r.inset(12.0, 0.0);
                 if lyric.index == Some(i) {
-                    ui.p.verse(words, area, ui.verse_style(14.5, Align::Left, lyric.sung));
+                    ui.out.verse = Some((area, words.into(), ui.verse_style(14.5, Align::Left, &lyric)));
                 } else {
                     ui.text(words, area, 13.5, 400, c.dim);
                 }

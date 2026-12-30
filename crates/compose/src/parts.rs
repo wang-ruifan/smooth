@@ -2,7 +2,7 @@
 //! started they cost the program nothing. Sizes are physical pixels.
 use crate::gfx::{Gfx, Layer};
 use crate::glass::{fade, go, put, single, span, ui_color};
-use crate::painter::{TextStyle, VerseStyle};
+use crate::painter::{TextStyle, VerseLayout, VerseStyle};
 use smooth_motion::Spring;
 use smooth_shapes::color::Color;
 use smooth_shapes::{rect, Rect};
@@ -246,12 +246,61 @@ impl Marquee {
     }
 }
 
+/// 用整行字形遮罩裁出渐变，让合成器按字时长移动交界线。
+struct Sweep {
+    layout: VerseLayout,
+    brush: CompositionLinearGradientBrush,
+}
+
+impl Sweep {
+    fn new(gfx: &Gfx, layer: &Layer, layout: VerseLayout, view: Vector2, scale: f32, style: VerseStyle) -> Result<Self> {
+        let c = &gfx.compositor;
+        let brush = c.CreateLinearGradientBrush()?;
+        let d = layout.feather() * scale;
+        brush.SetMappingMode(CompositionMappingMode::Absolute)?;
+        brush.SetStartPoint(v2(-d, 0.))?;
+        brush.SetEndPoint(v2(d, 0.))?;
+        for (stop, color) in [(0., style.highlight), (1., style.text.color)] {
+            brush.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(stop, ui_color(color))?)?;
+        }
+        let width = layout.width * scale;
+        layer.paint(view.X.max(width) / scale, view.Y / scale, scale, |p| layout.mask(p))?;
+        let mask = c.CreateMaskBrush()?;
+        mask.SetMask(layer.brush())?;
+        mask.SetSource(&brush)?;
+        layer.visual.SetBrush(&mask)?;
+        if width > view.X {
+            let anchor = layout.anchor(view.X);
+            let min = view.X - width;
+            let scroll = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Clamp({anchor} - sweep.Offset.X, {min}, 0)")))?;
+            scroll.SetReferenceParameter(h!("sweep"), &brush)?;
+            layer.visual.StartAnimation(h!("Offset.X"), &scroll)?;
+        }
+        Ok(Self { layout, brush })
+    }
+
+    fn advance(&self, text: &str, scale: f32, style: VerseStyle) -> Result<()> {
+        let (at, end) = self.layout.sweep(text, style);
+        if style.remaining.is_zero() || at == end {
+            return put(&self.brush, h!("Offset.X"), at * scale);
+        }
+        let c = self.brush.Compositor()?;
+        let a = c.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(0., at * scale)?;
+        a.InsertKeyFrameWithEasingFunction(1., end * scale, &c.CreateLinearEasingFunction()?)?;
+        a.SetDuration(span(style.remaining.clamp(Duration::from_millis(1), Duration::from_secs(86400))))?;
+        self.brush.StartAnimation(h!("Offset.X"), &a)
+    }
+}
+
 /// One line of text that gives way to the next: the old one rises and fades while the new one comes up into its place.
 pub struct Verse {
     pub visual: ContainerVisual,
     line: Option<Layer>,
     text: String,
     style: Option<VerseStyle>,
+    sweep: Option<Sweep>,
+    finish: Option<Instant>,
     /// The one on its way out, kept until the next takes its turn.
     gone: Option<Layer>,
 }
@@ -262,33 +311,48 @@ impl Verse {
         visual.SetSize(v2(r.w, r.h))?;
         visual.SetOffset(v3(r.x, r.y))?;
         visual.SetClip(&c.CreateInsetClip()?)?;
-        Ok(Verse { visual, line: None, text: String::new(), style: None, gone: None })
+        Ok(Verse { visual, line: None, text: String::new(), style: None, sweep: None, finish: None, gone: None })
     }
     /// `on` and `time` are the way it moves and fades; without a spring the text is simply replaced. `rtl`: as `Painter::mirror`.
     #[allow(clippy::too_many_arguments)]
     pub fn show(&mut self, gfx: &Rc<Gfx>, scale: f32, text: &str, style: VerseStyle, rtl: bool, on: Option<Spring>, time: Duration) -> Result<()> {
-        if self.text == text && self.style == Some(style) {
-            return Ok(());
+        let finish = (!style.remaining.is_zero()).then(|| Instant::now() + style.remaining);
+        let same = self.text == text && self.line.as_ref().is_some_and(|line| !line.stale());
+        if let Some(old) = self.style.filter(|old| same && old.text == style.text && old.highlight == style.highlight) {
+            // 忽略同一字内的例行刷新，暂停和跳转立即重新定位。
+            let steady = finish.zip(self.finish).is_some_and(|(a, b)| a.max(b) - a.min(b) < Duration::from_millis(16));
+            if old.from == style.from && old.sung == style.sung && (steady || (finish.is_none() && old == style)) {
+                return Ok(());
+            }
+            if let Some(sweep) = &self.sweep {
+                sweep.advance(text, scale, style)?;
+                self.style = Some(style);
+                self.finish = finish;
+                return Ok(());
+            }
         }
         let size = self.visual.Size()?;
-        let paint = |p: &mut crate::Painter| {
-            p.mirror(rtl);
-            p.verse(text, p.area(), style)
-        };
-        // 复用同一句的图层，只在换句时滚动。
-        if let Some(line) = self.line.as_ref().filter(|_| self.text == text) {
-            line.paint(size.X / scale, size.Y / scale, scale, paint)?;
-            self.style = Some(style);
-            return Ok(());
-        }
         let kids = self.visual.Children()?;
         let new = gfx.layer()?;
-        new.paint(size.X / scale, size.Y / scale, scale, paint)?;
+        let area = rect(0., 0., size.X / scale, size.Y / scale);
+        let layout = VerseLayout::new(&gfx.shared, text, style.text, area, rtl)?;
+        // 限制超长歌词的纹理宽度。
+        let sweep = if style.sung > 0 && layout.width * scale <= 8192. {
+            let sweep = Sweep::new(gfx, &new, layout, size, scale, style)?;
+            sweep.advance(text, scale, style)?;
+            Some(sweep)
+        } else {
+            new.paint(area.w, area.h, scale, |p| {
+                p.mirror(rtl);
+                p.verse(text, area, style)
+            })?;
+            None
+        };
         if let Some(old) = self.gone.take() {
             kids.Remove(&old.visual)?;
         }
         let far = (size.Y * 0.7).round();
-        let moves = on.filter(|_| self.line.is_some());
+        let moves = on.filter(|_| self.line.is_some() && !same);
         if let Some(old) = self.line.take() {
             if moves.is_some() {
                 go(&old.visual, h!("Offset.Y"), None, -far, moves, Duration::ZERO)?;
@@ -306,6 +370,8 @@ impl Verse {
         self.line = Some(new);
         self.text = text.into();
         self.style = Some(style);
+        self.sweep = sweep;
+        self.finish = finish;
         Ok(())
     }
 }

@@ -39,9 +39,74 @@ pub struct TextStyle {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VerseStyle {
     pub text: TextStyle,
-    /// 记录已唱部分的 UTF-8 字节数。
+    /// 记录正在扫过的 UTF-8 字节范围。
+    pub from: usize,
     pub sung: usize,
+    pub fraction: f32,
+    pub remaining: std::time::Duration,
     pub highlight: Color,
+}
+
+/// 共用字形布局，保证扫色边界和长句滚动对齐。
+pub(crate) struct VerseLayout {
+    line: IDWriteTextLayout,
+    x: f32,
+    pub width: f32,
+    pub rtl: bool,
+}
+
+impl VerseLayout {
+    pub fn new(sh: &Shared, s: &str, t: TextStyle, area: Rect, mirrored: bool) -> Result<Self> {
+        let rtl = reads_rtl(s);
+        let (line, width) = sh.line(s, t.size, t.weight, rtl)?;
+        unsafe { line.SetMaxHeight(area.h)? };
+        let spare = (area.w - width).max(0.);
+        let x = if t.align == Align::Center {
+            spare / 2.
+        } else if mirrored {
+            spare
+        } else {
+            0.
+        };
+        Ok(Self { line, x, width, rtl })
+    }
+
+    pub fn feather(&self) -> f32 {
+        if self.rtl {
+            -1.8
+        } else {
+            1.8
+        }
+    }
+
+    pub fn sweep(&self, s: &str, style: VerseStyle) -> (f32, f32) {
+        let edge = |byte| {
+            if byte == 0 {
+                return self.x + (if self.rtl { self.width } else { 0. }) - self.feather();
+            }
+            if byte >= s.len() {
+                return self.x + (if self.rtl { 0. } else { self.width }) + self.feather();
+            }
+            let units = s.get(..byte).unwrap_or(s).encode_utf16().count() as u32;
+            let (mut x, mut y, mut hit) = (0., 0., DWRITE_HIT_TEST_METRICS::default());
+            unsafe {
+                let _ = self.line.HitTestTextPosition(units, false, &mut x, &mut y, &mut hit);
+            }
+            self.x + x
+        };
+        let (from, end) = (edge(style.from), edge(style.sung));
+        (from + (end - from) * style.fraction, end)
+    }
+
+    pub fn anchor(&self, view: f32) -> f32 {
+        view * if self.rtl { 0.35 } else { 0.65 }
+    }
+
+    pub fn mask(&self, p: &Painter) {
+        if let Some(white) = p.brush(Color::WHITE) {
+            unsafe { p.dc.DrawTextLayout(v2(self.x, 0.), &self.line, &white, D2D1_DRAW_TEXT_OPTIONS_NONE) }
+        }
+    }
 }
 
 type Key = (u32, u16, Align, bool, bool, bool);
@@ -597,7 +662,7 @@ impl<'a> Painter<'a> {
             self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | clip);
         }
     }
-    /// 在同一行排版中点亮已唱的字，长句随当前字向前移动。
+    /// 绘制离屏预览，使用和合成器相同的颜色与进度。
     pub fn verse(&self, s: &str, a: Rect, style: VerseStyle) {
         let t = style.text;
         if style.sung == 0 {
@@ -606,27 +671,15 @@ impl<'a> Painter<'a> {
         if a.w <= 0.0 || !self.sees(a) {
             return;
         }
-        let rtl = reads_rtl(s);
-        let Ok((line, width)) = self.gfx.shared.line(s, t.size, t.weight, rtl) else { return self.text(s, a, t) };
-        let (Some(base), Some(lit)) = (self.brush(t.color), self.brush(style.highlight)) else { return };
-        let length = s.get(..style.sung).unwrap_or(s).encode_utf16().count() as u32;
+        let Ok(layout) = VerseLayout::new(&self.gfx.shared, s, t, a, self.mirrored) else { return self.text(s, a, t) };
         let a = self.at(a);
+        let (edge, _) = layout.sweep(s, style);
+        let x = a.x - (edge - layout.anchor(a.w)).clamp(0., (layout.width - a.w).max(0.));
+        let (at, d) = (x + edge, layout.feather());
+        let Some(brush) = self.gradient(&[(0., style.highlight), (1., t.color)], (at - d, a.y), (at + d, a.y)) else { return self.text(s, a, t) };
         unsafe {
-            let _ = line.SetMaxHeight(a.h);
-            let _ = line.SetDrawingEffect(&lit, DWRITE_TEXT_RANGE { startPosition: 0, length });
-            let x = if width > a.w {
-                let (mut x, mut y, mut hit) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
-                let _ = line.HitTestTextPosition(length.saturating_sub(1), true, &mut x, &mut y, &mut hit);
-                a.x - (x - a.w * if rtl { 0.35 } else { 0.65 }).clamp(0.0, width - a.w)
-            } else if t.align == Align::Center {
-                a.cx() - width / 2.0
-            } else if self.mirrored {
-                a.right() - width
-            } else {
-                a.x
-            };
             self.dc.PushAxisAlignedClip(&r(a), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-            self.dc.DrawTextLayout(v2(x, a.y), &line, &base, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            self.dc.DrawTextLayout(v2(x + layout.x, a.y), &layout.line, &brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             self.dc.PopAxisAlignedClip();
         }
     }

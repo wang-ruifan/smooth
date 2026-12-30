@@ -194,6 +194,7 @@ struct Body {
     focus: Option<Frame>,
     caret: Option<Caret>,
     indicator: Option<Indicator>,
+    verse: Option<(Rect, Verse)>,
     /// The mark that shows how far down the list is.
     thumb: SpriteVisual,
     /// The pointer is at it, so it stays in sight and can be dragged.
@@ -249,6 +250,7 @@ impl Body {
             focus: None,
             caret: None,
             indicator: None,
+            verse: None,
             thumb,
             held: false,
             area,
@@ -327,6 +329,21 @@ impl Body {
             }
         }
         Indicator::sync(&mut self.indicator, cx, &kids, self.out.pulse)?;
+        // 跟随列表滚动，只在当前行挂载扫色图层。
+        let row = self.out.verse.as_ref().map(|(r, _, _)| px(*r, k));
+        if self.verse.as_ref().map(|v| v.0) != row {
+            if let Some((_, old)) = self.verse.take() {
+                kids.Remove(&old.visual)?;
+            }
+            if let Some(r) = row {
+                let v = Verse::new(cx.gfx, r)?;
+                kids.InsertAtTop(&v.visual)?;
+                self.verse = Some((r, v));
+            }
+        }
+        if let (Some((_, v)), Some((_, text, style))) = (&mut self.verse, &self.out.verse) {
+            v.show(cx.gfx, k, text, *style, cx.st.rtl, None, Duration::ZERO)?;
+        }
         match (self.out.caret, &self.caret) {
             (Some(r), Some(c)) => c.place(px(r, k))?,
             (Some(r), None) => {
@@ -1435,6 +1452,55 @@ fn hover_neighbors(a: Rect, r: Rect) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lyric_sweep_reuses_the_mask_on_pause_and_seek() {
+        use crate::ui::tests::{screen, state, Easel};
+        use smooth_core::config::{Animations, Saving};
+        let easel = Easel::new();
+        let gfx = &easel.gfx;
+        let lens = Lens::new(gfx).unwrap();
+        let mut st = state();
+        st.cfg.pill.lyrics = true;
+        st.cfg.look.animations = Animations::On;
+        st.cfg.look.saving = Saving::Never;
+        st.tab = crate::state::Tab::Lyrics;
+        st.lyrics = Some(smooth_core::lyrics::parse("[00:00]甲乙丙丁戊己庚辛壬癸\n[00:10]♪\n[00:12]甲乙").into());
+        st.track = Some(crate::state::tests::track("cloudmusic.exe", true));
+        let host = gfx.compositor.CreateContainerVisual().unwrap();
+        let mut body = {
+            let cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: screen(1080.), scale: 1.25, lens: &lens };
+            Body::new(&cx, &host, rect(0., 0., 110., 80.), 102., None).unwrap()
+        };
+        let mut draw = |st: &State| {
+            let cx = Cx { gfx, st, motion: Motion::default(), ctx: screen(1080.), scale: 1.25, lens: &lens };
+            body.paint(&cx, &What::Player, true).unwrap();
+            let kids = body.verse.as_ref().unwrap().1.visual.Children().unwrap();
+            assert_eq!(kids.Count().unwrap(), 1);
+            let layer: SpriteVisual = kids.First().unwrap().Current().unwrap().cast().unwrap();
+            (layer, body.out.verse.as_ref().unwrap().2)
+        };
+        let (layer, playing) = draw(&st);
+        let mask: CompositionMaskBrush = layer.Brush().unwrap().cast().unwrap();
+        assert!(mask.Source().unwrap().cast::<CompositionLinearGradientBrush>().is_ok());
+        assert!(!playing.remaining.is_zero());
+        let t = st.track.as_mut().unwrap();
+        t.playing = false;
+        t.position = 7.25;
+        let (paused, style) = draw(&st);
+        assert_eq!(layer, paused);
+        assert_eq!((style.fraction, style.remaining), (0.25, Duration::ZERO));
+        st.track.as_mut().unwrap().position = 2.5;
+        let (seek, style) = draw(&st);
+        assert_eq!(layer, seek);
+        assert_eq!((style.sung, style.fraction), (9, 0.5));
+        st.cfg.look.saving = Saving::Always;
+        assert_eq!(draw(&st).1.fraction, 1.);
+        st.track.as_mut().unwrap().position = 10.;
+        let (gap, style) = draw(&st);
+        assert_ne!(layer, gap);
+        assert_eq!(style.sung, 0);
+    }
 
     #[test]
     fn home_update_reuses_the_spinner_and_removes_it_without_fading() {

@@ -143,6 +143,19 @@ mod tests {
     }
 
     #[test]
+    fn netease_sweep_uses_word_duration_and_holds_until_the_next_word() {
+        let r = Recording { id: 7, started_ms: 1, duration: 8. };
+        let data = r#"{"code":200,"yrc":{"lyric":"[1000,5000](1000,500,0)甲(3000,2500,0)乙(5000,0,0)丙\n[6000,2000](6000,2000,0)丁"}}"#;
+        let song = r.lyrics(data).unwrap();
+        let at = |t| lyrics::progress(&song.lines, t, r.duration);
+        assert_eq!((at(1.25).fraction, at(1.25).remaining.as_millis()), (0.5, 250));
+        assert_eq!((at(2.).fraction, at(2.).remaining.as_millis(), at(2.).next), (1., 0, Some(3.)));
+        assert_eq!((at(4.).from, at(4.).fraction, at(4.).remaining.as_millis()), (3, 0.5, 1000));
+        assert_eq!((at(5.).sung, at(5.).fraction, at(5.).remaining.as_millis()), (9, 1., 0));
+        assert_eq!((at(7.).sung, at(7.).fraction), (3, 0.5));
+    }
+
+    #[test]
     fn partial_word_times_keep_the_other_lines_and_the_intro() {
         let r = Recording { id: 7, started_ms: 1, duration: 10. };
         let data = r#"{
