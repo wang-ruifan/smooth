@@ -33,15 +33,18 @@ pub struct At {
 
 /// Open an address, a file or a program, or what stands in for it. Takes a while, so call it on its own thread.
 pub fn launch(tools: &Tools, target: &str) {
+    try_launch(tools, target);
+}
+
+fn try_launch(tools: &Tools, target: &str) -> bool {
     vault::lend(target);
     if let Some((t, words)) = Tool::of(target, std::path::Path::new(target).is_dir()) {
         // One that is gone leaves the work to Windows again.
         if let Some(p) = tools.chosen(t).filter(|p| std::path::Path::new(p).is_file()) {
-            util::run(p, &words, false);
-            return;
+            return util::run(p, &words, false);
         }
     }
-    util::open(target);
+    util::open(target)
 }
 
 /// Whether an entry of a menu is done at once, without a window or a panel that would want the keyboard.
@@ -442,25 +445,14 @@ impl App {
                 let note = self.st.note(id).cloned();
                 // After a while of focus: to the break that has begun, and to what came in the meantime.
                 let home = self.st.toast.as_ref().is_some_and(|t| t.note.id == id && t.to == To::Timer(true));
-                self.dismiss(id);
+                let native = note.as_ref().is_some_and(|n| n.id != 0 && n.click.is_some() && (n.tray.is_none() || matches!(n.click, Some(Click::Open(_) | Click::Tell(_)))));
+                if !native {
+                    self.dismiss(id);
+                }
                 match note {
                     _ if home => self.open(What::Home, Some(at.monitor), None),
+                    Some(n) if native => self.hand_over(n),
                     Some(notify::Note { click: Some(Click::Open(l)), .. }) => self.act(Act::Url(l), at),
-                    Some(notify::Note { click: Some(Click::Codex { arrival_ms, notice, fallback }), aumid, app, .. }) => {
-                        let id = self.st.sender_of(&aumid, &app);
-                        let link = self.link.clone();
-                        self.expect();
-                        self.close(false);
-                        util::thread("codex-notification", move || {
-                            if smooth_platform::codex::notification_link(arrival_ms, notice).is_some_and(|url| util::open(&url)) {
-                                return;
-                            }
-                            if !fallback.as_deref().is_some_and(|click| notify::clicked(&aumid, click)) {
-                                link.send(crate::jobs::Msg::Unheard(id));
-                            }
-                        });
-                    }
-                    Some(notify::Note { click: Some(c @ Click::Tell(_)), aumid, app, .. }) if !aumid.is_empty() => self.hand_over(aumid, &app, c),
                     Some(n) if n.tray.as_ref().is_some_and(tray::balloon_clicked) => {
                         // Not every program listens. Then its window has to do.
                         let front = wins::foreground();
@@ -470,7 +462,6 @@ impl App {
                             self.later(Tick::Answer, 1000);
                         }
                     }
-                    Some(notify::Note { click: Some(c), aumid, app, .. }) if !aumid.is_empty() => self.hand_over(aumid, &app, c),
                     Some(n) if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
                     _ => {}
                 }
@@ -857,21 +848,33 @@ impl App {
             }
         }
     }
-    /// A click on a notification whose program finds the right place by itself, and comes to the front there.
-    fn hand_over(&mut self, aumid: String, app: &str, click: Click) {
-        let id = self.st.sender_of(&aumid, app);
-        let front = wins::foreground();
+    /// 先收起 Smooth 弹窗，保留 Windows 原通知直到点击送达。
+    fn hand_over(&mut self, note: notify::Note) {
+        let sender = self.st.sender(&note);
+        let known = self.st.notes.clone();
+        let to = self.to.notes.clone();
+        let tools = self.st.cfg.tools.clone();
+        let link = self.link.clone();
+        self.st.toast.take_if(|t| t.note.id == note.id);
+        self.dirty |= topic::NOTES;
         self.expect();
         self.close(false);
-        // A window that stays where it is has to be brought. A program that is only starting would open two.
-        if !self.windows_behind(&id).is_empty() {
-            self.unanswered = Some((id.clone(), front));
-            self.later(Tick::Answer, 1000);
-        }
-        let link = self.link.clone();
         util::thread("click", move || {
-            if !notify::clicked(&aumid, &click) {
-                link.send(crate::jobs::Msg::Unheard(id));
+            use notify::Activation::*;
+            let result = match &note.click {
+                Some(Click::Open(url)) => {
+                    if url.starts_with("ms-screenclip:") {
+                        std::thread::sleep(Duration::from_millis(350));
+                    }
+                    if try_launch(&tools, url) { Delivered } else { Unavailable }
+                }
+                _ => notify::activate(&note, &known),
+            };
+            if let Some(to) = to {
+                let _ = to.send(if result == Delivered { notify::Cmd::Remove(note.id) } else { notify::Cmd::Look });
+            }
+            if result == Unavailable && !sender.is_empty() {
+                link.send(crate::jobs::Msg::Unheard(sender));
             }
         });
     }

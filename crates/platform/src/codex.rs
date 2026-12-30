@@ -2,61 +2,13 @@
 use crate::sqlite::Db;
 use crate::util::{read, to_local};
 use smooth_core::agents::Phase;
-use smooth_core::codex::{notification_thread, titles, Activity, Session, Snapshot};
+use smooth_core::codex::{titles, Activity, Session, Snapshot};
 use smooth_core::date::Date;
-use smooth_core::toast::CodexNotice;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
-
-/// 查找本机 Codex 桌面端的通知发送记录。
-pub fn notification_link(arrival_ms: i64, notice: CodexNotice) -> Option<String> {
-    let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
-    let root = local.join(r"Packages\OpenAI.Codex_2p2nqsd0c76g0\LocalCache\Local\Codex\Logs");
-    find_notification(&root, arrival_ms, notice)
-}
-
-/// 只在匹配到唯一对话时生成链接。
-fn find_notification(root: &Path, arrival_ms: i64, notice: CodexNotice) -> Option<String> {
-    let day = Date::of(arrival_ms / 1000);
-    let mut thread = None;
-    let mut line = Vec::new();
-    // 跨天运行时，日志可能仍在启动日的目录下。
-    for offset in -7..=1 {
-        let dir = root.join(day.add(offset).key().replace('-', "/"));
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            if !name.starts_with("codex-desktop-") || !name.ends_with(".log") {
-                continue;
-            }
-            let meta = entry.metadata().ok()?;
-            let ms = |time: SystemTime| time.duration_since(UNIX_EPOCH).ok().map(|d| d.as_millis() as i64);
-            if meta.created().ok().and_then(ms).is_some_and(|t| t > arrival_ms + 1000)
-                || meta.modified().ok().and_then(ms).is_some_and(|t| t < arrival_ms - 1000)
-            {
-                continue;
-            }
-            let file = File::open(entry.path()).ok()?;
-            let mut reader = BufReader::with_capacity(64 * 1024, file.take(meta.len()));
-            loop {
-                line.clear();
-                if reader.read_until(b'\n', &mut line).ok()? == 0 || line.last() != Some(&b'\n') {
-                    break;
-                }
-                let Ok(text) = std::str::from_utf8(&line) else { continue };
-                let Some(id) = notification_thread(text, arrival_ms, notice) else { continue };
-                if thread.as_deref().is_some_and(|prev| prev != id) {
-                    return None;
-                }
-                thread = Some(id.to_owned());
-            }
-        }
-    }
-    thread.map(|id| format!("codex://threads/{id}"))
-}
 
 #[derive(Default)]
 struct Log {
@@ -204,49 +156,6 @@ impl Reader {
 mod tests {
     use super::*;
     use std::io::Write;
-
-    #[test]
-    fn codex_notification_opens_only_the_unique_matching_thread() {
-        let root = std::env::temp_dir().join(format!("smooth-notice-{}-{}", std::process::id(), crate::util::now()));
-        let day = Date::of(crate::util::now());
-        let folder = root.join(day.add(-1).key().replace('-', "/"));
-        fs::create_dir_all(&folder).unwrap();
-        let path = folder.join("codex-desktop-sample.log");
-        let a = "12345678-0000-4000-8000-000000000001";
-        let b = "12345678-0000-4000-8000-000000000002";
-        let row = |ms, id: &str, kind: &str| {
-            format!("{}T00:00:00.{ms:03}Z info [electron-message-handler] [desktop-notifications] show notification conversationId={id} kind={kind}\n", day.key())
-        };
-        let complete = row(100, a, "turn-complete");
-        let question = row(110, b, "question");
-        let start = day.at(0) * 1000;
-        let link = |ms, kind| find_notification(&root, start + ms, kind);
-        let url = |id| Some(format!("codex://threads/{id}"));
-        fs::write(&path, format!("{complete}{question}")).unwrap();
-        let stamp = UNIX_EPOCH + std::time::Duration::from_millis((start + 900) as u64);
-        let times = fs::FileTimes::new().set_modified(stamp);
-        use std::os::windows::fs::FileTimesExt;
-        let set_time = || fs::OpenOptions::new().write(true).open(&path).unwrap().set_times(times.set_created(stamp)).unwrap();
-        set_time();
-        assert_eq!(link(107, CodexNotice::Unknown), url(a));
-        assert_eq!(link(120, CodexNotice::Reminder), url(b));
-        assert_eq!(link(120, CodexNotice::Complete), url(a));
-        assert_eq!(link(120, CodexNotice::Unknown), None);
-        assert_eq!(link(99, CodexNotice::Complete), None);
-        assert_eq!(link(601, CodexNotice::Complete), None);
-        let second = row(200, b, "turn-complete");
-        fs::write(&path, format!("{complete}{second}")).unwrap();
-        set_time();
-        assert_eq!(link(220, CodexNotice::Complete), None);
-        assert_eq!(link(620, CodexNotice::Complete), url(b));
-        let bad = row(300, "bad?prompt=abc", "question");
-        fs::write(&path, format!("{bad}{}", question.trim_end())).unwrap();
-        set_time();
-        assert_eq!(link(310, CodexNotice::Reminder), None);
-        fs::remove_file(path).unwrap();
-        assert_eq!(link(120, CodexNotice::Complete), None);
-        fs::remove_dir_all(root).unwrap();
-    }
 
     #[test]
     fn codex_reads_only_complete_records_and_follows_archives() {

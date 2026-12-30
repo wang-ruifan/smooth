@@ -110,6 +110,11 @@ pub const CODEX: &str = "OpenAI.Codex_2p2nqsd0c76g0!App";
 
 /// Whether it waits for an answer, as a call, an alarm and a reminder do. That takes its buttons.
 pub fn asks(aumid: &str, xml: &str) -> bool {
+    // 保留原生回复、审批等操作，忽略正文里的同名标签。
+    let tail = xml.rsplit_once("</visual>").map_or(xml, |(_, tail)| tail);
+    if tail.contains("<actions") && !dismiss_only(xml) {
+        return true;
+    }
     let Some(scenario) = head(xml).and_then(|t| attr(t, "scenario")) else { return false };
     if scenario.eq_ignore_ascii_case("reminder") {
         return !(aumid.eq_ignore_ascii_case(CODEX) && dismiss_only(xml));
@@ -126,10 +131,7 @@ fn dismiss_only(xml: &str) -> bool {
     let tag = &action[..end];
     let rest = action[end + 1..].trim_start();
     let rest = if tag.ends_with('/') { rest } else { rest.strip_prefix("</action>").unwrap_or("").trim_start() };
-    tag.starts_with(char::is_whitespace)
-        && rest.starts_with("</actions>")
-        && attr(tag, "activationType").as_deref() == Some("system")
-        && attr(tag, "arguments").as_deref() == Some("dismiss")
+    tag.starts_with(char::is_whitespace) && rest.starts_with("</actions>") && attr(tag, "activationType").as_deref() == Some("system") && attr(tag, "arguments").as_deref() == Some("dismiss")
 }
 /// What the first tag says about all of it.
 fn head(xml: &str) -> Option<&str> {
@@ -146,36 +148,8 @@ pub enum Click {
     Tell(String),
     /// It says nothing about clicks, but has this name, by which its program may know it.
     Named(String),
-    /// 优先查找本机对话，保留应用原有的点击动作。
-    Codex { arrival_ms: i64, notice: CodexNotice, fallback: Option<Box<Click>> },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CodexNotice {
-    Complete,
-    Reminder,
-    Unknown,
-}
-
-/// 识别 Codex 通知正文的点击参数，排除操作按钮。
-pub fn codex_notice(aumid: &str, xml: Option<&str>, click: Option<&Click>) -> Option<CodexNotice> {
-    if !aumid.eq_ignore_ascii_case(CODEX) {
-        return None;
-    }
-    let Some(xml) = xml else { return Some(CodexNotice::Unknown) };
-    let id = match click? {
-        Click::Tell(words) => words.strip_prefix("type=click&tag=")?,
-        Click::Named(tag) => tag.as_str(),
-        _ => return None,
-    };
-    if !id.bytes().all(|b| b.is_ascii_digit()) || id.parse::<u64>().is_err() {
-        return None;
-    }
-    match head(xml).and_then(|tag| attr(tag, "scenario")).as_deref() {
-        Some("reminder") => Some(CodexNotice::Reminder),
-        Some("default") | None => Some(CodexNotice::Complete),
-        _ => None,
-    }
+    /// 直接调用系统保留的通知正文。
+    Native,
 }
 
 /// What a click on it does, if it says so.
@@ -195,6 +169,11 @@ pub fn click_named(xml: &str, tag: &str) -> Option<Click> {
     let elsewhere = head(xml).is_some_and(|t| attr(t, "activationType").is_some());
     click(xml).or_else(|| (xml.contains("<toast") && !elsewhere && tag_words(tag).is_some()).then(|| Click::Named(tag.into())))
 }
+/// 确认通知允许调用默认正文，跳过已被拒绝的协议或系统动作。
+pub fn native_body(xml: &str) -> bool {
+    head(xml).and_then(|t| attr(t, "activationType")).is_none_or(|kind| matches!(kind.to_ascii_lowercase().as_str(), "" | "foreground" | "background"))
+}
+
 /// How a program made with Electron is told that the notification of this name was clicked. It takes the words apart at
 /// these signs, so a name with one of them would not arrive whole.
 pub fn tag_words(tag: &str) -> Option<String> {
@@ -373,6 +352,15 @@ mod tests {
             assert!(asks(codex, &reminder(&actions)), "{actions}");
         }
     }
+    #[test]
+    fn interactive_notifications_keep_native_actions() {
+        for controls in ["<input id='reply'/>", "<action arguments='approve'/>", "<actions hint-systemCommands='SnoozeAndDismiss'/>"] {
+            assert!(asks("Chat.App", &format!("<toast><visual></visual><actions>{controls}</actions></toast>")));
+        }
+        assert!(!asks("Chat.App", "<toast><visual><text><![CDATA[<action arguments='ok'/>]]></text></visual></toast>"));
+        assert!(!asks("Chat.App", "<toast><visual/><actions><action arguments='dismiss' activationType='system'/></actions></toast>"));
+    }
+
     #[test]
     fn badges() {
         for (xml, text) in [(r#"<badge value="7"/>"#, "7"), (r#"<?xml version="1.0"?><badge version='1' value='250' />"#, "99+"), (r#"<badge value="newMessage"/>"#, "")] {

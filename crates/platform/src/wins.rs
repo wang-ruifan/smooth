@@ -60,7 +60,7 @@ pub fn class(h: HWND) -> String {
     let n = unsafe { GetClassNameW(h, &mut b) };
     String::from_utf16_lossy(&b[..n.max(0) as usize])
 }
-fn cloaked(h: HWND) -> bool {
+pub(crate) fn cloaked(h: HWND) -> bool {
     cloak(h) != 0
 }
 /// Why a window that says it is visible cannot be seen, or 0.

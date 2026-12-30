@@ -1,6 +1,5 @@
 //! 汇总本地 Codex 对话的任务状态和当日用量。
 use crate::agents::Phase;
-use crate::toast::CodexNotice;
 use crate::usage::moment;
 use serde_json::Value;
 use std::cmp::Reverse;
@@ -60,28 +59,6 @@ fn millis(v: &Value) -> Option<i64> {
         }
     }
     Some(seconds * 1000 + ms)
-}
-
-/// 匹配 Windows 收到通知前半秒内的同类发送记录。
-pub fn notification_thread(line: &str, arrival_ms: i64, notice: CodexNotice) -> Option<&str> {
-    let (time, entry) = line.split_once(' ')?;
-    let entry = entry.strip_prefix("info [electron-message-handler] [desktop-notifications] show notification conversationId=")?;
-    let (id, fields) = entry.split_once(' ')?;
-    let kind = fields.split_ascii_whitespace().find_map(|s| s.strip_prefix("kind="))?;
-    let matches = match kind {
-        "turn-complete" => notice != CodexNotice::Reminder,
-        "question" | "approval" => notice != CodexNotice::Complete,
-        _ => false,
-    };
-    if !matches || time.len() != 24 || !time.ends_with('Z') {
-        return None;
-    }
-    let sent = millis(&Value::from(time))?;
-    let uuid = id.len() == 36 && id.bytes().enumerate().all(|(i, c)| match i {
-        8 | 13 | 18 | 23 => c == b'-',
-        _ => c.is_ascii_hexdigit(),
-    });
-    (uuid && (0..=500).contains(&arrival_ms.checked_sub(sent)?)).then_some(id)
 }
 
 impl Session {

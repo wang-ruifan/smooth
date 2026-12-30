@@ -2,7 +2,7 @@
 use crate::sqlite::Db;
 use crate::Post;
 use smooth_core::looks::{Asks, Looks};
-use smooth_core::toast::{asks, click_named, codex_notice, face, lines, session, source, tag_words, Click, Face, CODEX};
+use smooth_core::toast::{asks, click_named, face, lines, native_body, session, source, tag_words, Click, Face, CODEX};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::fs::File;
@@ -16,24 +16,20 @@ use windows::Win32::UI::Notifications::INotificationActivationCallback;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
 
-/// 保留通知到达的毫秒时间，点击时再查对话。
-fn destination(sender: &str, xml: Option<&str>, group: &str, tag: &str, at: i64) -> Option<Click> {
-    let click = session(sender, group).map(Click::Open).or_else(|| click_named(xml?, tag));
-    if !sender.eq_ignore_ascii_case(CODEX) || matches!(click, Some(Click::Open(_))) {
-        return click;
-    }
-    // 排除按钮动作，避免把关闭或批准当作打开对话。
-    if let Some(Click::Tell(words)) = &click {
-        if words.starts_with("type=action&") || words.contains("&action=") {
-            return None;
+mod native;
+
+/// 保留通知正文的原始点击参数。
+fn destination(sender: &str, xml: &str, group: &str, tag: &str) -> Option<Click> {
+    let click = session(sender, group).map(Click::Open).or_else(|| click_named(xml, tag));
+    if sender.eq_ignore_ascii_case(CODEX) {
+        // 排除按钮动作，避免把关闭或批准当作打开对话。
+        if let Some(Click::Tell(words)) = &click {
+            if words.starts_with("type=action&") || words.contains("&action=") {
+                return None;
+            }
         }
     }
-    let Some(notice) = codex_notice(sender, xml, click.as_ref()) else { return click };
-    let arrival_ms = at.saturating_sub(EPOCH * SECOND) / (SECOND / 1000);
-    if arrival_ms <= 0 {
-        return click;
-    }
-    Some(Click::Codex { arrival_ms, notice, fallback: click.map(Box::new) })
+    click.or_else(|| native_body(xml).then_some(Click::Native))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,7 +126,7 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
         out.push(Note {
             id,
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
-            click: destination(&sender, Some(&xml), &group, &tag, at),
+            click: destination(&sender, &xml, &group, &tag),
             asks: asks(&sender, &xml),
             aumid: sender,
             title,
@@ -162,7 +158,7 @@ fn ask(n: &UserNotification) -> Result<Note> {
     Ok(Note {
         id: n.Id()?,
         app: info.as_ref().and_then(|i| i.DisplayInfo().ok()?.DisplayName().ok()).map(|s| s.to_string()).unwrap_or_default(),
-        click: destination(&aumid, None, "", "", at),
+        click: Some(Click::Native),
         aumid,
         title,
         body: lines.join("\n"),
@@ -175,9 +171,28 @@ fn ask(n: &UserNotification) -> Result<Note> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activation {
+    /// 交给 Windows 处理原通知及其移除时机。
+    Windows,
+    /// 标记应用已接收点击，可以移除通知。
+    Delivered,
+    /// 保留通知供用户重试。
+    Unavailable,
+}
+
+/// 优先调用原生横幅，再尝试应用回调和通知中心。
+pub fn activate(note: &Note, known: &[Note]) -> Activation {
+    let current = read(known);
+    native::activate(note, current.as_deref().unwrap_or(known), || note.click.as_ref().is_some_and(|click| clicked(&note.aumid, click)))
+}
+
 /// Tell a program which of its notifications was clicked, so that it can go to the right place, as the banners of Windows
 /// do. It is started if it does not run. `false` when it named nobody to tell, or would not know what is meant.
-pub fn clicked(aumid: &str, click: &Click) -> bool {
+fn clicked(aumid: &str, click: &Click) -> bool {
+    if !matches!(click, Click::Tell(_) | Click::Named(_)) {
+        return false;
+    }
     let Some(class) = crate::apps::listener(aumid) else { return false };
     let words = match click {
         Click::Tell(words) => words.clone(),
@@ -348,36 +363,32 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), ("Some.App".to_string(), "action=open&chat=7".to_string()));
     }
     #[test]
-    fn codex_click_keeps_milliseconds_and_ignores_action_buttons() {
-        let codex = smooth_core::toast::CODEX;
-        let at = EPOCH * SECOND + 12345678;
+    fn codex_click_keeps_native_arguments_and_ignores_action_buttons() {
         let click = r#"<toast launch="type=click&amp;tag=18446744073709551615"><visual/></toast>"#;
-        let reminder = click.replace("<toast ", "<toast scenario='reminder' ");
-        use smooth_core::toast::CodexNotice;
-        let target = |xml| destination(codex, xml, "Notifications", "", at);
+        let target = |xml: &str| destination(CODEX, xml, "Notifications", "");
         let original = Click::Tell("type=click&tag=18446744073709551615".into());
-        let expected = |notice| Some(Click::Codex { arrival_ms: 1234, notice, fallback: Some(Box::new(original.clone())) });
-        assert_eq!(target(Some(click)), expected(CodexNotice::Complete));
-        assert_eq!(target(Some(&reminder)), expected(CodexNotice::Reminder));
-        assert_eq!(target(None), Some(Click::Codex { arrival_ms: 1234, notice: CodexNotice::Unknown, fallback: None }));
-        assert_eq!(destination("Other.App", Some(click), "", "", at), Some(original.clone()));
-        assert_eq!(destination(codex, Some(click), "", "", 0), Some(original));
-        assert_eq!(target(Some("<toast launch='type=action&amp;action=0&amp;tag=1'/>")), None);
-        assert_eq!(target(Some("<toast launch='type=click&amp;tag=1&amp;action=0'/>")), None);
-        assert_eq!(target(Some("<toast><actions><action launch='type=click&amp;tag=2'/></actions></toast>")), None);
-        assert_eq!(target(Some("<toast activationType='protocol' launch='codex://settings'/>")), Some(Click::Open("codex://settings".into())));
-        assert_eq!(destination("Claude_App", Some(click), "session-local_abc", "", at), Some(Click::Open("claude://code/continue?session=local_abc".into())));
+        assert_eq!(target(click), Some(original.clone()));
+        assert_eq!(target(&click.replace("<toast ", "<toast scenario='reminder' ")), Some(original.clone()));
+        assert_eq!(destination("Other.App", click, "", ""), Some(original));
+        assert_eq!(target("<toast launch='type=action&amp;action=0&amp;tag=1'/>"), None);
+        assert_eq!(target("<toast launch='type=click&amp;tag=1&amp;action=0'/>"), None);
+        assert_eq!(target("<toast><actions><action launch='type=click&amp;tag=2'/></actions></toast>"), Some(Click::Native));
+        assert_eq!(target("<toast activationType='protocol' launch='codex://settings'/>"), Some(Click::Open("codex://settings".into())));
+        assert_eq!(destination("Claude_App", click, "session-local_abc", ""), Some(Click::Open("claude://code/continue?session=local_abc".into())));
+    }
+
+    #[test]
+    fn only_safe_notification_bodies_can_use_windows() {
+        assert_eq!(destination("ali.dingtalk.release", "<toast><visual/></toast>", "", ""), Some(Click::Native));
+        assert_eq!(destination("Chat", "<toast activationType='system' launch='dismiss'/>", "", ""), None);
+        assert_eq!(destination("Chat", "<toast activationType='protocol' launch='file:///x.exe'/>", "", ""), None);
+        assert_eq!(destination("Chat", "<toast activationType='protocol' launch='https://example.com'/>", "", ""), Some(Click::Open("https://example.com".into())));
     }
 
     #[test]
     fn codex_preserves_electron_tag_for_fallback() {
-        let at = EPOCH * SECOND + 12345678;
-        let click = destination(CODEX, Some("<toast scenario='reminder'><visual/></toast>"), "", "72", at);
-        assert_eq!(click, Some(Click::Codex {
-            arrival_ms: 1234,
-            notice: smooth_core::toast::CodexNotice::Reminder,
-            fallback: Some(Box::new(Click::Named("72".into()))),
-        }));
+        let click = destination(CODEX, "<toast scenario='reminder'><visual/></toast>", "", "72");
+        assert_eq!(click, Some(Click::Named("72".into())));
     }
 
     #[test]
@@ -397,7 +408,7 @@ mod tests {
         let known = Note { id: 9, app: "Some app".into(), aumid: "Some.App".into(), title: String::new(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
         let all = notes(&db, 1000, 500 * SECOND, std::slice::from_ref(&known)).unwrap();
         assert_eq!(all.iter().map(|n| n.id).collect::<Vec<_>>(), [1, 3, 4, 8], "2 has run out, 5 is no toast, 6 and 7 are from before the restart");
-        assert_eq!(all[0], Note { id: 1, title: "Hi".into(), body: "there".into(), at: 900, ..known });
+        assert_eq!(all[0], Note { id: 1, click: Some(Click::Native), title: "Hi".into(), body: "there".into(), at: 900, ..known });
         for sql in [
             c"CREATE TEMP TABLE NotificationData (NotificationId, Key, Value)",
             c"INSERT INTO NotificationData VALUES (1, 'who', 'Jan'), (3, 'who', 'Ola')",
