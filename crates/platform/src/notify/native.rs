@@ -1,6 +1,6 @@
 //! 核对 Windows 原通知，按编号和正文参数转发点击。
-use super::{wpn, Activation, Note};
-use smooth_core::toast::Click;
+use super::{codex, wpn, Activation, Note};
+use smooth_core::toast::{Click, CODEX};
 
 /// 核对原始记录，防止同文通知、替换和编号复用导致误跳。
 fn current(note: &Note, all: &[Note]) -> bool {
@@ -9,6 +9,7 @@ fn current(note: &Note, all: &[Note]) -> bool {
         && !note.aumid.contains('\0')
         && match &note.click {
             Some(Click::Open(s) | Click::Tell(s) | Click::Named(s) | Click::Background(s)) => !s.contains('\0'),
+            Some(Click::Codex { args, .. }) => note.aumid.eq_ignore_ascii_case(CODEX) && !args.contains('\0'),
             Some(Click::Native) => true,
             None => false,
         }
@@ -28,6 +29,7 @@ fn body(click: &Click) -> Body<'_> {
         Click::Open(url) => Body::Link(url),
         Click::Background(args) => Body::Background(args),
         // 保留 Electron 交给原通知实例处理的点击标签。
+        Click::Codex { args, .. } => Body::Feedback(args),
         Click::Tell(args) if args.starts_with("type=click&tag=") => Body::Feedback(args),
         Click::Tell(args) => Body::Foreground(args),
         Click::Native | Click::Named(_) => Body::Feedback(""),
@@ -46,7 +48,14 @@ pub(super) fn activate(note: &Note, all: &[Note], open: impl FnOnce(&str) -> boo
     };
 
     // 优先使用已注册的接收方，系统回传接口只确认请求已入队。
-    if super::clicked(app, click) || wpn::report(note, args).is_ok() {
+    let send = || super::clicked(app, click) || wpn::report(note, args).is_ok();
+    if let Click::Codex { arrival_ms, .. } = click {
+        return codex::activate(*arrival_ms, send, |url| {
+            // 再次核对等待期间可能被替换或撤回的通知。
+            super::read(all).is_some_and(|now| current(note, &now)) && open(url)
+        });
+    }
+    if send() {
         Delivered
     } else {
         Unavailable
@@ -56,7 +65,6 @@ pub(super) fn activate(note: &Note, all: &[Note], open: impl FnOnce(&str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smooth_core::toast::{Click, CODEX};
 
     fn note(id: u32, app: &str, aumid: &str) -> Note {
         Note {
@@ -67,7 +75,7 @@ mod tests {
             body: "处理\n完成".into(),
             at: 100,
             face: None,
-            click: Some(Click::Tell(format!("type=click&tag={id}"))),
+            click: super::super::destination(aumid, &format!("<toast launch='type=click&amp;tag={id}'/>"), "Notifications", &id.to_string(), 100_123),
             source: None,
             tray: None,
             controls: Default::default(),
@@ -97,6 +105,10 @@ mod tests {
         assert!(current(&first, &all));
         assert!(current(&second, &all));
         assert!(!current(&first, std::slice::from_ref(&second)));
+        let mut replaced = first.clone();
+        let Some(Click::Codex { arrival_ms, .. }) = &mut replaced.click else { panic!() };
+        *arrival_ms += 1;
+        assert!(!current(&replaced, &all));
         assert!(!current(&Note { click: second.click.clone(), ..first }, &all));
     }
 

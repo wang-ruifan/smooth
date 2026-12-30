@@ -149,6 +149,8 @@ pub enum Click {
     Open(String),
     /// The program that sent it gets these words back, and only that one knows what they mean.
     Tell(String),
+    /// 保留原生点击参数和毫秒到达时间，用于核对 Codex 的发送记录。
+    Codex { args: String, arrival_ms: i64 },
     /// 保留后台动作，避免启动前台窗口。
     Background(String),
     /// It says nothing about clicks, but has this name, by which its program may know it.

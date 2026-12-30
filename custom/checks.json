@@ -73,6 +73,8 @@
   { "feature": "Codex 通知跳转", "file": "crates/platform/src/notify/native.rs", "contains": "codex_repeated_messages_require_the_original_id_and_arguments" },
   { "feature": "Codex 通知跳转", "file": "crates/shell/src/acts.rs", "contains": "notify::activate(&note, &known, |url|" },
   { "feature": "Codex 通知跳转", "file": "crates/platform/src/notify.rs", "contains": "codex_preserves_electron_tag_for_fallback" },
+  { "feature": "Codex 通知跳转", "file": "crates/platform/src/notify/codex.rs", "contains": "codex_old_notification_opens_original_thread_only_when_unanswered" },
+  { "feature": "Codex 通知跳转", "file": "crates/core/src/codex.rs", "contains": "notification_links_only_use_local_thread_ids" },
   { "feature": "Windows 通知点击", "file": "crates/platform/src/notify/wpn.rs", "contains": "endpoint.toast_report_status(" },
   { "feature": "Windows 通知点击", "file": "crates/platform/src/notify/native.rs", "contains": "only_explicit_links_can_launch_a_url_and_background_stays_in_background" },
   { "feature": "Windows 通知点击", "file": "crates/platform/src/notify/native.rs", "contains": "codex_and_dingtalk_use_their_own_notification_body" },

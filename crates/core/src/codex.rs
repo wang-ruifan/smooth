@@ -61,6 +61,35 @@ fn millis(v: &Value) -> Option<i64> {
     Some(seconds * 1000 + ms)
 }
 
+/// 只匹配 Windows 收到通知前 250 毫秒内的桌面端发送记录。
+pub fn notification_id(line: &str, arrival_ms: i64) -> Option<&str> {
+    let (time, record) = line.split_once(" info [desktop-notifications] show notification ")?;
+    if time.len() != 24 || !time.ends_with('Z') {
+        return None;
+    }
+    let sent = millis(&Value::from(time))?;
+    if !(0..=250).contains(&arrival_ms.checked_sub(sent)?) {
+        return None;
+    }
+    Some(record.split_once(" notificationId=")?.1)
+}
+
+/// 从本机通知标识中提取对话编号，跳过账号、轮次和操作参数。
+pub fn notification_link(id: &str) -> Option<String> {
+    let (kind, data) = id.split_at(id.find('[')?);
+    if !matches!(kind, "turn-" | "ready-" | "async-question-" | "question-" | "approval-") {
+        return None;
+    }
+    let fields: Vec<String> = serde_json::from_str(data).ok()?;
+    let [_, _, host, thread, _, ..] = fields.as_slice() else { return None };
+    let uuid = thread.len() == 36
+        && thread.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        });
+    (host == "local" && uuid).then(|| format!("codex://threads/{thread}"))
+}
+
 impl Session {
     pub fn running(&self, now: i64) -> bool {
         self.activity.is_some_and(|(at, phase)| now - at <= STALE_MS && matches!(phase, Phase::Working | Phase::Approval))
@@ -293,6 +322,23 @@ impl Activity {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn notification_links_only_use_local_thread_ids() {
+        let thread = "12345678-0000-4000-8000-000000000001";
+        let id = format!(r#"async-question-["account","user","local","{thread}","turn","request"]"#);
+        let link = format!("codex://threads/{thread}");
+        assert_eq!(notification_link(&id), Some(link.clone()));
+        assert_eq!(notification_link(&id.replace("async-question-", "turn-")), Some(link));
+        for invalid in [id.replace("local", "remote"), id.replace(thread, "bad?prompt=x"), id.replace("async-question-", "orbit-message-"), format!("{id} extra")] {
+            assert_eq!(notification_link(&invalid), None);
+        }
+        let sent = r#"2026-01-01T00:00:00.100Z info [desktop-notifications] show notification actionCount=0 kind=question notificationId=abc"#;
+        let at = millis(&json!("2026-01-01T00:00:00.100Z")).unwrap();
+        assert_eq!(notification_id(sent, at + 36), Some("abc"));
+        assert_eq!(notification_id(sent, at + 251), None);
+        assert_eq!(notification_id(sent, at - 1), None);
+    }
 
     fn event(s: &mut Session, at: i64, payload: Value) {
         let kind = match string(&payload, "type") {

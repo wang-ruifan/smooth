@@ -16,11 +16,12 @@ use windows::Win32::UI::Notifications::INotificationActivationCallback;
 use windows::UI::Notifications::Management::*;
 use windows::UI::Notifications::*;
 
+mod codex;
 mod native;
 mod wpn;
 
 /// 保留通知正文的原始点击参数。
-fn destination(sender: &str, xml: &str, group: &str, tag: &str) -> Option<Click> {
+fn destination(sender: &str, xml: &str, group: &str, tag: &str, arrival_ms: i64) -> Option<Click> {
     let click = session(sender, group).map(Click::Open).or_else(|| click_named(xml, tag));
     if sender.eq_ignore_ascii_case(CODEX) {
         // 排除按钮动作，避免把关闭或批准当作打开对话。
@@ -28,6 +29,14 @@ fn destination(sender: &str, xml: &str, group: &str, tag: &str) -> Option<Click>
             if words.starts_with("type=action&") || words.contains("&action=") {
                 return None;
             }
+        }
+        let label = match &click {
+            Some(Click::Tell(words)) => words.strip_prefix("type=click&tag="),
+            Some(Click::Named(name)) => Some(name.as_str()),
+            _ => None,
+        };
+        if let Some(id) = label.filter(|s| s.bytes().all(|b| b.is_ascii_digit()) && s.parse::<u64>().is_ok() && (tag.is_empty() || tag == *s)) {
+            return Some(Click::Codex { args: tag_words(id)?, arrival_ms });
         }
     }
     click.or_else(|| native_body(xml).then_some(Click::Native))
@@ -132,7 +141,7 @@ fn notes(db: &Db, now: i64, booted: i64, known: &[Note]) -> Option<Vec<Note>> {
         out.push(Note {
             id,
             app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
-            click: destination(&sender, &xml, &group, &tag),
+            click: destination(&sender, &xml, &group, &tag, at / (SECOND / 1000) - EPOCH * 1000),
             asks: asks(&sender, &xml),
             controls: controls(&xml, &values),
             aumid: sender,
@@ -231,12 +240,12 @@ fn invoke_button(note: &Note, index: usize, input: &[(String, String)]) -> bool 
 /// Tell a program which of its notifications was clicked, so that it can go to the right place, as the banners of Windows
 /// do. It is started if it does not run. `false` when it named nobody to tell, or would not know what is meant.
 fn clicked(aumid: &str, click: &Click) -> bool {
-    if !matches!(click, Click::Tell(_) | Click::Named(_)) {
+    if !matches!(click, Click::Tell(_) | Click::Codex { .. } | Click::Named(_)) {
         return false;
     }
     let Some(class) = crate::apps::listener(aumid) else { return false };
     let words = match click {
-        Click::Tell(words) => words.clone(),
+        Click::Tell(words) | Click::Codex { args: words, .. } => words.clone(),
         Click::Named(tag) if by_name(&class) => tag_words(tag).unwrap_or_default(),
         _ => return false,
     };
@@ -413,30 +422,32 @@ mod tests {
     #[test]
     fn codex_click_keeps_native_arguments_and_ignores_action_buttons() {
         let click = r#"<toast launch="type=click&amp;tag=18446744073709551615"><visual/></toast>"#;
-        let target = |xml: &str| destination(CODEX, xml, "Notifications", "");
-        let original = Click::Tell("type=click&tag=18446744073709551615".into());
+        let target = |xml: &str| destination(CODEX, xml, "Notifications", "", 1234);
+        let args = "type=click&tag=18446744073709551615";
+        let original = Click::Codex { args: args.into(), arrival_ms: 1234 };
         assert_eq!(target(click), Some(original.clone()));
         assert_eq!(target(&click.replace("<toast ", "<toast scenario='reminder' ")), Some(original.clone()));
-        assert_eq!(destination("Other.App", click, "", ""), Some(original));
+        assert_eq!(destination("Other.App", click, "", "", 1234), Some(Click::Tell(args.into())));
+        assert_eq!(destination(CODEX, click, "", "92", 1234), Some(Click::Tell(args.into())));
         assert_eq!(target("<toast launch='type=action&amp;action=0&amp;tag=1'/>"), None);
         assert_eq!(target("<toast launch='type=click&amp;tag=1&amp;action=0'/>"), None);
         assert_eq!(target("<toast><actions><action launch='type=click&amp;tag=2'/></actions></toast>"), Some(Click::Native));
         assert_eq!(target("<toast activationType='protocol' launch='codex://settings'/>"), Some(Click::Open("codex://settings".into())));
-        assert_eq!(destination("Claude_App", click, "session-local_abc", ""), Some(Click::Open("claude://code/continue?session=local_abc".into())));
+        assert_eq!(destination("Claude_App", click, "session-local_abc", "", 0), Some(Click::Open("claude://code/continue?session=local_abc".into())));
     }
 
     #[test]
     fn only_safe_notification_bodies_can_use_windows() {
-        assert_eq!(destination("ali.dingtalk.release", "<toast><visual/></toast>", "", ""), Some(Click::Native));
-        assert_eq!(destination("Chat", "<toast activationType='system' launch='dismiss'/>", "", ""), None);
-        assert_eq!(destination("Chat", "<toast activationType='protocol' launch='file:///x.exe'/>", "", ""), None);
-        assert_eq!(destination("Chat", "<toast activationType='protocol' launch='https://example.com'/>", "", ""), Some(Click::Open("https://example.com".into())));
+        assert_eq!(destination("ali.dingtalk.release", "<toast><visual/></toast>", "", "", 0), Some(Click::Native));
+        assert_eq!(destination("Chat", "<toast activationType='system' launch='dismiss'/>", "", "", 0), None);
+        assert_eq!(destination("Chat", "<toast activationType='protocol' launch='file:///x.exe'/>", "", "", 0), None);
+        assert_eq!(destination("Chat", "<toast activationType='protocol' launch='https://example.com'/>", "", "", 0), Some(Click::Open("https://example.com".into())));
     }
 
     #[test]
     fn codex_preserves_electron_tag_for_fallback() {
-        let click = destination(CODEX, "<toast scenario='reminder'><visual/></toast>", "", "72");
-        assert_eq!(click, Some(Click::Named("72".into())));
+        let click = destination(CODEX, "<toast scenario='reminder'><visual/></toast>", "", "72", 1501);
+        assert_eq!(click, Some(Click::Codex { args: "type=click&tag=72".into(), arrival_ms: 1501 }));
     }
 
     #[test]

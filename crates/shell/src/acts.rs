@@ -447,7 +447,7 @@ impl App {
                 let note = self.st.note(id).cloned();
                 // After a while of focus: to the break that has begun, and to what came in the meantime.
                 let home = self.st.toast.as_ref().is_some_and(|t| t.note.id == id && t.to == To::Timer(true));
-                let native = note.as_ref().is_some_and(|n| n.id != 0 && (n.tray.is_none() || matches!(n.click, Some(Click::Open(_) | Click::Tell(_) | Click::Background(_)))));
+                let native = note.as_ref().is_some_and(|n| n.id != 0 && (n.tray.is_none() || matches!(n.click, Some(Click::Open(_) | Click::Tell(_) | Click::Codex { .. } | Click::Background(_)))));
                 if !native {
                     self.dismiss(id);
                 }
