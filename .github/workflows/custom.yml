@@ -6,7 +6,7 @@ on:
 permissions: {}
 concurrency:
   group: smooth-custom
-  queue: max
+  cancel-in-progress: true
 
 jobs:
   build:
