@@ -72,7 +72,11 @@ pub(crate) fn draw(ui: &mut Ui, mut a: Rect, data: &Snapshot) {
     } else {
         match island {
             Island::Cpu => curve(ui, q, &st.cpu, 60, 2.0),
-            Island::Gpu => curve(ui, q, &st.gpu, 60, 2.0),
+            Island::Gpu => {
+                if let Some(g) = s.gpus.first() {
+                    curve(ui, q, st.gpu.of(g.id), 60, 2.0);
+                }
+            }
             _ => level(ui, rect(q.x, q.cy() - 4.0, q.w, 8.0), load.unwrap_or_default()),
         }
     }

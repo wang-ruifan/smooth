@@ -47,15 +47,20 @@ pub fn clean_beside(exe: &Path) {
     }
 }
 
+/// 仅在正式版接口请求失败且未返回 404 时改查发布页。
+fn official_release(result: windows::core::Result<String>, fallback: impl FnOnce() -> Option<Release>) -> Answer {
+    match result {
+        Ok(text) => release::read(&text).map_or(Answer::Nothing, Answer::Newest),
+        Err(e) if web::missing(&e) => Answer::Nothing,
+        Err(_) => fallback().map_or(Answer::Silence, Answer::Newest),
+    }
+}
+
 pub fn look(link: &Link) {
     let link = link.clone();
     thread("update", move || {
-        let path = format!("repos/{REPO}/releases/latest");
-        let answer = match web::get(&format!("https://api.github.com/{path}")) {
-            Ok(text) => release::read(&text).or_else(custom::latest).map_or(Answer::Nothing, Answer::Newest),
-            Err(_) => custom::latest().map_or(Answer::Silence, Answer::Newest),
-        };
-        link.send(Msg::Release(answer));
+        let result = web::get(&format!("https://api.github.com/repos/{REPO}/releases/latest"));
+        link.send(Msg::Release(official_release(result, custom::latest)));
     });
 }
 
@@ -178,6 +183,22 @@ pub fn hand_over(pid: u32, version: &str, commit: &str, args: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_release_skips_fallback_on_404() {
+        use windows::core::{Error, HRESULT};
+        let failed = |code: u32| Err(Error::from_hresult(HRESULT(code as i32)));
+        assert!(matches!(official_release(failed(0x8019_0194), || panic!()), Answer::Nothing));
+        assert!(matches!(official_release(Ok("{}".into()), || panic!()), Answer::Nothing));
+        for code in [0x8019_01ad, 0x8007_2ee2] {
+            let mut checked = false;
+            let answer = official_release(failed(code), || {
+                checked = true;
+                None
+            });
+            assert!(checked && matches!(answer, Answer::Silence));
+        }
+    }
     #[test]
     fn names_of_the_files() {
         let exe = Path::new(r"C:\Some.folder\smooth.exe");

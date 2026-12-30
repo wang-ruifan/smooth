@@ -77,7 +77,7 @@ pub fn latest() -> Option<Release> {
     if !out.status.success() || tag != format!("v{version}") {
         return None;
     }
-    Some(Release { version, page: format!("https://github.com/{REPO}/releases/tag/{tag}"), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new() })
+    Some(Release { version, page: format!("https://github.com/{REPO}/releases/tag/{tag}"), notes: vec![], url: String::new(), size: 0, sum: String::new() })
 }
 
 pub struct Candidate {

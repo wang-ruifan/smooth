@@ -54,6 +54,8 @@ pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 /// Alt and the key above Tab.
 pub static SAME_APP: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
+/// 标记投放音箱是否接管音量组合键。
+pub static POD_VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
 pub static SEARCH: AtomicBool = AtomicBool::new(false);
 pub static NOTES: AtomicBool = AtomicBool::new(false);
@@ -143,6 +145,7 @@ struct On {
     their_start: bool,
     alt_tab: bool,
     volume: bool,
+    pod_volume: bool,
     clips: bool,
     search: bool,
     notes: bool,
@@ -292,7 +295,9 @@ impl Machine {
             }
             _ => {}
         }
-        if on.volume && !self.win {
+        // Together with another key they can be the shortcut of a program, and Windows takes them for the volume if nobody does.
+        let plain = !self.win && !self.alt && !self.shift && !self.down[VK_LCONTROL.0 as usize] && !self.down[VK_RCONTROL.0 as usize];
+        if on.volume && (plain || on.pod_volume && !self.win) {
             let k = match v {
                 VK_VOLUME_UP => Some(Key::VolumeUp),
                 VK_VOLUME_DOWN => Some(Key::VolumeDown),
@@ -512,6 +517,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     their_start: THEIR_START.load(Relaxed),
                     alt_tab: ALT_TAB.load(Relaxed),
                     volume: VOLUME.load(Relaxed),
+                    pod_volume: POD_VOLUME.load(Relaxed),
                     clips: CLIPS.load(Relaxed),
                     search: SEARCH.load(Relaxed),
                     notes: NOTES.load(Relaxed),
@@ -624,7 +630,7 @@ pub fn stop() {
 mod tests {
     use super::*;
     const ALL: On =
-        On { win_only: false, win: true, their_start: false, alt_tab: true, volume: true, clips: true, search: true, notes: true, switching: false, above_tab: false, deaf: false, locked: false };
+        On { win_only: false, win: true, their_start: false, alt_tab: true, volume: true, pod_volume: false, clips: true, search: true, notes: true, switching: false, above_tab: false, deaf: false, locked: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on, 0, false)).collect()
     }
@@ -632,6 +638,28 @@ mod tests {
     const ALT: u16 = VK_LMENU.0;
     const TAB: u16 = VK_TAB.0;
 
+    #[test]
+    fn volume_keys_with_another_one_are_left_to_whoever_wants_them() {
+        const UP: u16 = VK_VOLUME_UP.0;
+        for with in [VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT, VK_LMENU].map(|v| v.0) {
+            let v = run(&mut Machine::default(), &ALL, &[(with, true), (UP, true), (UP, false), (with, false), (UP, true), (UP, false)]);
+            assert_eq!(v.iter().map(|v| (v.swallow, v.key)).collect::<Vec<_>>()[1..3], [(false, None); 2], "{with:#x}");
+            assert_eq!((v[4].swallow, v[4].key, v[5].swallow), (true, Some(Key::VolumeUp), true), "{with:#x}");
+        }
+    }
+    #[test]
+    fn homepod_keeps_modified_volume_keys_while_casting() {
+        let on = On { pod_volume: true, ..ALL };
+        for modifier in [VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT, VK_LMENU] {
+            for (key, want) in [(VK_VOLUME_UP, Key::VolumeUp), (VK_VOLUME_DOWN, Key::VolumeDown), (VK_VOLUME_MUTE, Key::Mute)] {
+                let keys = [(modifier.0, true), (key.0, true), (key.0, false), (modifier.0, false)];
+                let v = run(&mut Machine::default(), &on, &keys);
+                assert_eq!((v[1].swallow, v[1].key, v[2].swallow), (true, Some(want), true));
+                let off = On { volume: false, ..on };
+                assert!(!run(&mut Machine::default(), &off, &keys)[1].swallow);
+            }
+        }
+    }
     #[test]
     fn the_start_menu_of_windows_gets_its_keys() {
         const CTRL: u16 = VK_LCONTROL.0;

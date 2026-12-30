@@ -220,7 +220,7 @@ mod tests {
     use super::*;
     use crate::ui::tests::{screen, state, Easel};
     use crate::views::{bar, widgets};
-    use smooth_core::config::{Island, Seat};
+    use smooth_core::config::{Island, Showing};
 
     #[test]
     fn codex_time_and_numbers() {
@@ -281,7 +281,7 @@ mod tests {
         let mut st = state();
         let mut plan = Plan { id: "codex".into(), name: "Codex".into(), maker: "Codex".into(), ..Default::default() };
         assert_eq!(windows(&plan).collect::<Vec<_>>(), [("7d", None)]);
-        plan.windows.push(Window { label: String::new(), length: FIVE, used: 100.0, resets_at: 0 });
+        plan.windows.push(Window { label: String::new(), length: FIVE, used: 100.0, resets_at: 0, ..Default::default() });
         assert_eq!(windows(&plan).count(), 2);
         assert!(detail(&st, &plan).contains("5h 0%"));
         st.accounts.push(plan);
@@ -310,13 +310,19 @@ mod tests {
         assert!(recent.spots.iter().any(|s| matches!(s.act, Act::CodexRecent(true)) && matches!(s.role, Role::Radio(true))));
         assert!(recent.spots.iter().any(|s| s.label == "Latest chat" && s.detail.contains("24,680")));
         assert!(!recent.spots.iter().any(|s| s.label == "Example"));
+        st.cfg.ai.grouped = true;
+        let extent = widgets::size(&st, ctx, &panel);
+        let (_, grouped) = easel.draw(&st, ctx, extent, |ui| widgets::draw(ui, &panel)).body.unwrap();
+        let out = easel.draw(&st, ctx, (extent.0 - 36.0, grouped), |ui| widgets::body(ui, &panel));
+        assert!(out.spots.iter().any(|s| s.label == "Latest chat" && s.r.bottom() <= grouped));
+        st.cfg.ai.grouped = false;
         st.cfg.ai.codex_status = false;
         assert!(!draw(&st).contains("24,680"));
         st.cfg.ai.codex_status = true;
-        st.cfg.ai.accounts.insert("codex".into(), Seat::Panel);
+        st.cfg.ai.accounts.insert("codex".into(), Showing::Panel);
         assert!(draw(&st).is_empty());
         assert_eq!(widgets::size(&st, ctx, &panel), (w, h));
-        st.cfg.ai.accounts.insert("codex".into(), Seat::Hidden);
+        st.cfg.ai.accounts.insert("codex".into(), Showing::Hidden);
         assert_ne!(widgets::size(&st, ctx, &panel), (w, h));
     }
 }

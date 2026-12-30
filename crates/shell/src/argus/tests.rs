@@ -61,6 +61,17 @@ fn readings_keep_units_and_skip_unmeasured_fields() {
 }
 
 #[test]
+fn argus_uses_automatic_card_and_restores_the_saved_choice() {
+    let mut st = state();
+    st.cfg.bar.card = "GPU 2".into();
+    let request = panel(Island::Gpu);
+    st.argus = Some(Snapshot { request, exe: "argus.exe".into(), sensors: vec![], rows: vec![], history: History::default() });
+    assert_eq!(st.gpu_card(), "");
+    st.argus = None;
+    assert_eq!(st.gpu_card(), "GPU 2");
+}
+
+#[test]
 fn peak_and_live_controls_disappear_on_disconnect() {
     let easel = Easel::new();
     let mut st = state();
