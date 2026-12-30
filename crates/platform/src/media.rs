@@ -36,6 +36,14 @@ pub struct Track {
     pub sources: usize,
 }
 impl Track {
+    pub fn audio_source(&self) -> &str {
+        if !self.app.contains('\\') && netease::matches(&self.app) {
+            "cloudmusic.exe"
+        } else {
+            &self.app
+        }
+    }
+
     pub fn now(&self) -> f64 {
         let p = self.position + if self.playing { self.at.elapsed().as_secs_f64() } else { 0.0 };
         if self.duration > 0.0 {

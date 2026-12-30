@@ -1426,7 +1426,7 @@ fn song(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
 const LYRIC: f32 = 300.0;
 /// Whether the pill shows the words of the song.
 pub fn singing(st: &State) -> bool {
-    st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing)
+    st.lyrics.as_ref().is_some_and(|l| !l.is_empty()) && st.music().is_some_and(|t| t.playing || st.playback(t).playing)
 }
 fn sung(ui: &mut Ui, st: &State, t: &smooth_platform::media::Track, r: Rect) {
     let line = st.line().and_then(|i| Some(st.lyrics.as_ref()?.get(i)?.text.as_str())).filter(|l| !l.is_empty());
@@ -1513,7 +1513,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
                     let a = ui.p.area();
                     let line = rect(a.h / 2.0, a.h - 4.5, a.w - a.h, 2.0);
                     ui.p.fill(line, 1.0, c.track);
-                    ui.p.fill(ui.fixed(rect(line.x, line.y, (line.w * (t.now() / t.duration) as f32).max(2.0), line.h), line), 1.0, music_color(st));
+                    ui.p.fill(ui.fixed(rect(line.x, line.y, (line.w * (st.playback(t).position() / t.duration) as f32).max(2.0), line.h), line), 1.0, music_color(st));
                 });
             }
             f.gap(8.0);
@@ -1780,7 +1780,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
                 f.add(2.0, |ui, r| {
                     let r = r.center(26.0, 2.0);
                     ui.p.fill(r, 1.0, c.track);
-                    ui.p.fill(ui.fixed(rect(r.x, r.y, (r.w * (t.now() / t.duration) as f32).max(2.0), r.h), r), 1.0, music_color(st));
+                    ui.p.fill(ui.fixed(rect(r.x, r.y, (r.w * (st.playback(t).position() / t.duration) as f32).max(2.0), r.h), r), 1.0, music_color(st));
                 });
             }
             f.gap(6.0);

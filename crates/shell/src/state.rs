@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod inbox;
+mod playback;
 pub use inbox::LocalNote;
 
 /// Something that can be shown in a piece of glass.
@@ -718,6 +719,7 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    buffered: VecDeque<playback::Before>,
     /// Since when it has been silent.
     pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
@@ -959,6 +961,7 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            buffered: VecDeque::new(),
             silent: None,
             players: vec![],
             cover: None,
@@ -1420,7 +1423,7 @@ impl State {
     }
     /// The number of the line that is being sung.
     pub fn line(&self) -> Option<usize> {
-        lyrics::line_at(self.lyrics.as_ref()?, self.music()?.now())
+        lyrics::line_at(self.lyrics.as_ref()?, self.playback(self.music()?).seconds)
     }
     /// Is this a screen that tells about what is new?
     pub fn tells(&self, monitor: isize) -> bool {

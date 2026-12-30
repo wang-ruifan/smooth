@@ -245,6 +245,30 @@ fn slider(ui: &mut Ui, r: Rect, v: f32, label: &str, slide: Slide) {
     s.glow = None;
 }
 
+fn music_offset(ui: &mut Ui, r: Rect, ms: i32) {
+    let c = ui.c;
+    let title = t("进度与歌词", "Time & lyrics");
+    let value = if ms == 0 { t("自动", "Auto").into() } else { format!("{ms:+} ms") };
+    let mut row = r.inset(4., 0.);
+    let reset = row.cut_right(56.);
+    let later = row.cut_right(58.);
+    let amount = row.cut_right(78.);
+    let earlier = row.cut_right(58.);
+    ui.text(title, row.inset(5., 0.), 13., 500, c.text);
+    ui.center(&value, amount, 13., 600, if ms == 0 { c.dim } else { tint(c) });
+    for (area, label, target) in [(earlier, t("提前", "Earlier"), ms - 20), (later, t("延后", "Later"), ms + 20), (reset, t("重置", "Reset"), 0)] {
+        if target == ms || target.abs() > Settings::MAX_MUSIC_OFFSET {
+            ui.center(label, area, 13., 600, c.faint);
+            continue;
+        }
+        let kind = if area == reset { Kind::Quiet } else { Kind::Normal };
+        let spot = ui.button(area, None, label, kind, cast(Cmd::MusicOffset(target)));
+        spot.label = if area == reset { format!("{title} · {label}") } else { format!("{title} · {label} 20 ms") };
+        spot.tip = Some(spot.label.clone());
+        spot.detail = value.clone();
+    }
+}
+
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let state = &st.homepod;
@@ -306,6 +330,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let spot = ui.spot(moon, label, 19., cast(Cmd::Night));
     spot.tip = Some(label.into());
     spot.role = Role::Toggle(cfg.night);
+    a.cut_top(12.);
+    music_offset(ui, a.cut_top(32.), cfg.music_offset_ms);
     a.cut_top(9.);
     let buttons = a.cut_top(32.).columns(2, 10.);
     for (r, page, icon, label) in [(buttons[0], PodPage::Speakers, g::SLIDERS, devices()), (buttons[1], PodPage::Apps, g::APPS, apps())] {
@@ -372,7 +398,7 @@ fn rows_height(st: &State, page: &PodPage) -> f32 {
 
 pub fn size(st: &State, ctx: Ctx, page: &PodPage) -> (f32, f32) {
     let h = match page {
-        PodPage::Main => 309. + if matches!(st.homepod.phase, Phase::Failed(_)) { 32. } else { 0. },
+        PodPage::Main => 353. + if matches!(st.homepod.phase, Phase::Failed(_)) { 32. } else { 0. },
         _ => (82. + rows_height(st, page) + if *page == PodPage::Apps { 53. } else { 0. }).clamp(214., 490.),
     };
     (quick::W.min(ctx.w - 16.), h.min(ctx.h - 16.))
@@ -509,6 +535,28 @@ mod tests {
         st.homepod.phase = Phase::Playing;
         st.sound.muted = true;
         st
+    }
+
+    #[test]
+    fn airplay_music_offset_steps_and_resets_without_changing_the_output() {
+        let easel = Easel::new();
+        let mut st = example();
+        let ctx = screen(720.);
+        let controls = |st: &State| {
+            let out = easel.draw(st, ctx, size(st, ctx, &PodPage::Main), |ui| draw(ui, &PodPage::Main));
+            out.spots.into_iter().filter_map(|s| {
+                let Act::HomePod(Cmd::MusicOffset(ms)) = s.act else { return None };
+                assert!(!s.label.is_empty() && !s.detail.is_empty() && s.tip.is_some());
+                Some(ms)
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(controls(&st), [-20, 20]);
+        st.homepod.preview(&Cmd::MusicOffset(40));
+        assert_eq!(controls(&st), [20, 60, 0]);
+        st.homepod.preview(&Cmd::MusicOffset(0));
+        assert_eq!(controls(&st), [-20, 20]);
+        assert!(st.homepod.streaming());
+        assert_eq!(st.homepod.cfg.selected, ["1", "2"]);
     }
 
     #[test]

@@ -887,20 +887,24 @@ impl App {
             self.after(Tick::Clock, 0);
         }
         self.look_at_devices();
-        let mixing = match self.panel() {
-            Some(What::Quick(Quick::Sound)) => true,
-            Some(What::Quick(Quick::Main)) => self.st.mixer,
-            Some(What::Home) => self.st.cfg.home.media && self.st.track.is_some(),
-            Some(What::Player | What::HomePod(_)) => true,
-            _ => false,
-        };
+        let routed = self.st.homepod.streaming() && !self.st.homepod.cfg.apps.is_empty() && self.st.track.is_some();
+        let mixing = routed
+            || match self.panel() {
+                Some(What::Quick(Quick::Sound)) => true,
+                Some(What::Quick(Quick::Main)) => self.st.mixer,
+                Some(What::Home) => self.st.cfg.home.media && self.st.track.is_some(),
+                Some(What::Player | What::HomePod(_)) => true,
+                _ => false,
+            };
         if mixing != std::mem::replace(&mut self.mixing, mixing) {
             let _ = self.to.audio.send(audio::Cmd::Watch(mixing));
         }
-        let sings = self.sings();
+        let clock = self.st.track.as_ref().map(|t| self.st.playback(t));
+        let singing = clock.as_ref().filter(|c| c.playing && self.sings());
+        let sings = singing.is_some();
         if sings && !self.sings {
             self.later(Tick::Line, 0);
-        } else if let Some(ms) = self.next_line().filter(|_| sings) {
+        } else if let Some(ms) = singing.and_then(|c| self.next_line(c.seconds)) {
             self.later(Tick::Line, ms);
         } else {
             self.cancel(Tick::Line);
@@ -914,6 +918,14 @@ impl App {
         // The second hand: a running timer, or a song that is being looked at.
         let card = self.music_card();
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
+        if let Some(clock) = clock {
+            if let Some(at) = clock.change {
+                self.at(Tick::Line, at);
+            }
+            if (card || self.progress()) && clock.playing {
+                self.after(Tick::Second, clock.next_second());
+            }
+        }
         let running = self.st.timer.as_ref().filter(|t| t.paused.is_none()).map(|t| t.left());
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64;
@@ -928,8 +940,6 @@ impl App {
                     ms + 2
                 },
             );
-        } else if (card || self.progress()) && playing {
-            self.after(Tick::Second, 1000);
         }
         let light = self.tells_brightness();
         smooth_platform::indicator::replace(light, || self.link.post(Msg::Brightness));
@@ -1655,7 +1665,7 @@ impl App {
             }
         }
         st.silent = t.as_ref().filter(|t| !t.playing).map(|_| st.silent.unwrap_or_else(Instant::now));
-        st.track = t;
+        st.set_track(t);
         self.dirty |= topic::MEDIA;
         self.lyrics();
         if self.st.track.is_none() && self.panel() == Some(&What::Player) {
@@ -1708,7 +1718,7 @@ impl App {
                     keys::POD_VOLUME.store(st.homepod.remote() && st.homepod.cfg.volume_keys, Relaxed);
                     let (level, _) = st.output_level();
                     os::indicator::volume_ends(level <= 0.0 || level >= 1.0);
-                    self.dirty |= topic::SOUND | topic::PILL;
+                    self.dirty |= topic::SOUND | topic::PILL | topic::MEDIA;
                 }
             }
             Msg::Sound(mut s) => {
@@ -1721,6 +1731,9 @@ impl App {
                         smooth_platform::indicator::volume_ends(s.volume <= 0.0 || s.volume >= 1.0);
                     }
                     st.sound = s;
+                    if st.homepod.streaming() && !st.homepod.cfg.apps.is_empty() {
+                        self.dirty |= topic::MEDIA;
+                    }
                     self.dirty |= topic::SOUND;
                     // The first news only says how things are.
                     let there = std::mem::replace(&mut self.output, self.st.sound.device.clone());
@@ -2350,10 +2363,9 @@ impl App {
     fn sings(&self) -> bool {
         let read = self.music_card() && self.st.tab == Tab::Lyrics;
         let shown = self.sees_music() && crate::views::singing(&self.st);
-        (read || shown) && self.st.music().is_some_and(|t| t.playing)
+        (read || shown) && self.st.music().is_some()
     }
-    fn next_line(&self) -> Option<u64> {
-        let now = self.st.music()?.now();
+    fn next_line(&self, now: f64) -> Option<u64> {
         let next = self.st.lyrics.as_ref()?.iter().find(|l| l.at > now)?;
         Some(((next.at - now) * 1000.0) as u64 + 5)
     }

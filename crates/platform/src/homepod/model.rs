@@ -75,6 +75,7 @@ pub struct Settings {
     pub api_port: u16,
     pub video_extra_ms: i32,
     pub buffer_ms: u32,
+    pub music_offset_ms: i32,
 }
 
 impl Default for Settings {
@@ -94,6 +95,7 @@ impl Default for Settings {
             api_port: 0,
             video_extra_ms: 36,
             buffer_ms: 16,
+            music_offset_ms: 0,
         }
     }
 }
@@ -115,6 +117,8 @@ fn path() -> PathBuf {
 }
 
 impl Settings {
+    pub const MAX_MUSIC_OFFSET: i32 = 1000;
+
     pub(super) fn load() -> std::io::Result<Self> {
         let mut cfg = match std::fs::read(path()) {
             Ok(bytes) => serde_json::from_slice::<Self>(&bytes)?,
@@ -128,6 +132,7 @@ impl Settings {
         cfg.cap = cfg.cap.clamp(0., 1.);
         cfg.buffer_ms = cfg.buffer_ms.clamp(10, 200);
         cfg.video_extra_ms = cfg.video_extra_ms.clamp(-5000, 5000);
+        cfg.music_offset_ms = cfg.music_offset_ms.clamp(-Self::MAX_MUSIC_OFFSET, Self::MAX_MUSIC_OFFSET);
         let mut found = std::collections::BTreeSet::new();
         cfg.speakers.retain(|s| usable(s.address) && s.port != 0 && s.id.len() == 12 && s.id == device_key(&s.id) && found.insert(s.id.clone()));
         for s in &mut cfg.speakers {
@@ -286,6 +291,11 @@ impl Settings {
 
     pub fn routed(&self) -> bool {
         self.local_default || !self.apps.is_empty()
+    }
+
+    pub(super) fn speaker_delay(&self, id: &str) -> i32 {
+        let min = self.speakers.iter().filter(|s| self.selected.contains(&s.id)).map(|s| s.delay_ms).min().unwrap_or(0).min(0);
+        (self.speaker(id).map_or(0, |s| s.delay_ms) - min).clamp(0, 1000)
     }
 
     pub fn destinations<'a>(&'a self, route: &'a Route) -> &'a [String] {

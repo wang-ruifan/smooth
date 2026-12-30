@@ -4,7 +4,7 @@ use crate::{sqlite::Db, util, web};
 use smooth_core::{lyrics::Song, netease::Recording};
 use std::path::PathBuf;
 
-fn matches(app: &str) -> bool {
+pub(super) fn matches(app: &str) -> bool {
     let id = app.rsplit('\\').next().unwrap_or_default();
     ["cloudmusic.exe", "cloudmusic", "netease.cloudmusic"].iter().any(|v| id.eq_ignore_ascii_case(v))
         || id.split_once('_').is_some_and(|(name, _)| name.eq_ignore_ascii_case("netease.cloudmusic"))

@@ -342,7 +342,7 @@ fn media(ui: &mut Ui, r: Rect) {
         s.detail = t.title.clone();
     }
     let mut keys = a.cut_bottom(32.0);
-    let now = t.now();
+    let now = st.playback(t).position();
     if t.duration > 0.0 {
         // A song runs from left to right in every language.
         let mut ends = [now, t.duration].map(|s| countdown(s as i64));
@@ -375,11 +375,8 @@ fn media(ui: &mut Ui, r: Rect) {
 /// The volume of the program that plays, not of the computer.
 fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     let (st, c) = (ui.st, ui.c);
-    let app = st.apps.iter().find(|a| a.id.eq_ignore_ascii_case(source));
-    let windows = st.wins.iter().flat_map(|w| [w.aumid.as_str(), st.owner.get(&w.hwnd).map_or("", String::as_str)].map(|id| (id, w.exe.as_str())));
-    let programs = windows.chain(app.map(|a| (a.id.as_str(), a.target.as_str())));
     let mixer = &st.sound.sessions;
-    let found = smooth_core::tasks::media_audio(source, mixer.iter().map(|s| s.exe.as_str()), programs, app.map_or("", |a| a.place.trim_end_matches('\\')));
+    let found = st.media_exe(source, mixer.iter().map(|s| s.exe.as_str()));
     let Some(s) = found.and_then(|exe| mixer.iter().find(|s| s.exe == exe)) else { return };
     let (name, v) = (player_name(st, source), if s.muted { 0.0 } else { s.volume.clamp(0.0, 1.0) });
     let icon = ui.icon_button(
@@ -757,6 +754,38 @@ mod tests {
     use crate::ui::tests::{screen, state, Easel};
     use smooth_core::config::Edge;
     use smooth_platform::notify::Note;
+
+    #[test]
+    fn homepod_player_shifts_progress_and_lyrics_but_keeps_seek_times() {
+        use smooth_core::lyrics::Line;
+        use smooth_platform::homepod::{Phase, Scene};
+        let easel = Easel::new();
+        let mut st = state();
+        st.cfg.pill.lyrics = true;
+        st.tab = Tab::Lyrics;
+        st.homepod.cfg.selected.push("speaker".into());
+        st.homepod.cfg.scene = Scene::Music;
+        st.homepod.phase = Phase::Playing;
+        st.lyrics = Some([10., 20.].map(|at| Line { at, text: at.to_string() }).into());
+        let mut t = crate::state::tests::track("player.exe", true);
+        t.position = 20.1;
+        st.track = Some(t);
+        assert_eq!(st.line(), Some(0));
+        let ctx = screen(1080.);
+        let slider = |st: &State, delay: f64| {
+            let t = st.track.as_ref().unwrap();
+            let low = ((t.now() - delay) / t.duration) as f32;
+            let out = easel.draw(st, ctx, player_size(st), draw_player);
+            let value = out.spots.iter().find(|s| matches!(s.act, Act::Slide(Slide::Seek))).unwrap().value;
+            assert!((low..=((t.now() - delay) / t.duration) as f32).contains(&value));
+        };
+        slider(&st, 0.532);
+        let out = easel.draw(&st, ctx, (420., 200.), body);
+        assert!(out.spots.iter().any(|s| matches!(s.act, Act::Seek(20.0))));
+        st.homepod.phase = Phase::Computer;
+        assert_eq!(st.line(), Some(1));
+        slider(&st, 0.);
+    }
 
     #[test]
     fn home_update_keeps_one_slot_for_checking_current_and_download() {

@@ -105,6 +105,9 @@ impl App {
     pub fn cast(&mut self, cmd: smooth_platform::homepod::Cmd) {
         if let Some(service) = &self.to.homepod {
             self.st.homepod.preview(&cmd);
+            if matches!(cmd, smooth_platform::homepod::Cmd::MusicOffset(_)) {
+                self.dirty |= topic::MEDIA;
+            }
             service.send(cmd);
             self.dirty |= topic::SOUND | topic::PILL;
         }
@@ -176,8 +179,8 @@ impl App {
             }
             Act::App(id) => self.app(&id, at.monitor),
             Act::Seek(to) => {
-                if let Some(t) = self.st.track.as_mut().filter(|t| t.can_seek) {
-                    (t.position, t.at) = (to, Instant::now());
+                if self.st.track.as_ref().is_some_and(|t| t.can_seek) {
+                    self.st.seek_track(to, Instant::now());
                     let _ = self.to.media.send(media::Cmd::Seek(to));
                     self.dirty |= topic::MEDIA;
                 }
@@ -335,8 +338,9 @@ impl App {
             Act::Media(c) => {
                 if c == media::Cmd::Toggle {
                     // Do not wait for the player to answer.
-                    if let Some(t) = &mut self.st.track {
+                    if let Some(mut t) = self.st.track.clone() {
                         (t.position, t.at, t.playing) = (t.now(), Instant::now(), !t.playing);
+                        self.st.set_track(Some(t));
                         if let Some(k) = &mut self.st.keys {
                             k.hold = true;
                         }

@@ -960,8 +960,8 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Slide::Seek => {
-                if let Some(t) = &mut self.st.track {
-                    (t.position, t.at) = (t.duration * v as f64, Instant::now());
+                if let Some(t) = &self.st.track {
+                    self.st.seek_track(t.duration * v as f64, Instant::now());
                     self.dirty |= topic::MEDIA;
                 }
             }
@@ -984,6 +984,8 @@ impl App {
             // A song is moved once, when the finger lifts.
             (Slide::Seek, Some(t)) => {
                 let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
+                self.st.seek_track(t.position, Instant::now());
+                self.dirty |= topic::MEDIA;
             }
             // And so are the windows that end above the bar.
             (Slide::Distance | Slide::Size, _) => self.later(Tick::Settled, 300),

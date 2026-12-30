@@ -77,8 +77,7 @@ pub(super) struct Mix {
 impl Mix {
     pub fn new(cfg: &Settings, id: &str) -> Self {
         let speaker = cfg.speaker(id);
-        let min = cfg.speakers.iter().filter(|s| cfg.selected.contains(&s.id)).map(|s| s.delay_ms).min().unwrap_or(0).min(0);
-        let trim = (speaker.map_or(0, |s| s.delay_ms) - min).clamp(0, 1000);
+        let trim = cfg.speaker_delay(id);
         Self {
             id: id.into(),
             channel: speaker.map_or(0, |s| s.channel),

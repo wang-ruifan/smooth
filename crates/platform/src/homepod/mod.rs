@@ -40,8 +40,22 @@ impl Snapshot {
     pub fn streaming(&self) -> bool {
         self.phase == Phase::Playing
     }
+
+    /// 按当前应用最先出声的音箱计算进度和歌词延迟。
+    pub fn music_delay(&self, exe: &str) -> Duration {
+        if !self.streaming() {
+            return Duration::ZERO;
+        }
+        let cfg = &self.cfg;
+        let route = if cfg.routed() { cfg.route(exe) } else { Route::Follow };
+        let Some(trim) = cfg.destinations(&route).iter().map(|id| cfg.speaker_delay(id)).min() else {
+            return Duration::ZERO;
+        };
+        Duration::from_millis((cfg.video_delay() + trim + cfg.music_offset_ms).clamp(0, 10000) as u64)
+    }
+
     pub fn preview(&mut self, cmd: &Cmd) {
-        if matches!(cmd, Cmd::Volume(_) | Cmd::Speaker(..) | Cmd::Mute | Cmd::Night) {
+        if matches!(cmd, Cmd::Volume(_) | Cmd::Speaker(..) | Cmd::Mute | Cmd::Night | Cmd::MusicOffset(_)) {
             self.cfg.change(cmd.clone());
         }
     }
@@ -80,6 +94,7 @@ pub enum Cmd {
     Mute,
     Night,
     Scene(Scene),
+    MusicOffset(i32),
     LocalDefault(bool),
     Route(String, Route),
     Refresh,
@@ -113,6 +128,7 @@ impl Settings {
             Cmd::Mute => self.muted = !self.muted,
             Cmd::Night => self.night = !self.night,
             Cmd::Scene(scene) => self.scene = scene,
+            Cmd::MusicOffset(ms) => self.music_offset_ms = ms.clamp(-Self::MAX_MUSIC_OFFSET, Self::MAX_MUSIC_OFFSET),
             Cmd::LocalDefault(v) => self.local_default = v,
             Cmd::Route(exe, route) => {
                 let key = app_key(&exe);
@@ -264,6 +280,7 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
             Ok(c) => c,
             Err(RecvTimeoutError::Timeout) => continue,
         };
+        let display_only = matches!(cmd, Cmd::MusicOffset(_));
         let select = matches!(cmd, Cmd::Select(_) | Cmd::Route(_, Route::Speakers(_) | Route::Selected | Route::Both));
         let computer = matches!(cmd, Cmd::Computer);
         let before = state.cfg.clone();
@@ -274,6 +291,9 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
         let reconnect = computer || (select && !state.remote()) || before.scene != state.cfg.scene || before.outputs() != state.cfg.outputs();
         save = Some(Instant::now());
         changed = true;
+        if display_only {
+            continue;
+        }
         if reconnect && (select || computer || state.remote() || restart.is_some()) {
             mode = if select { transport::ConnectMode::Manual } else { transport::ConnectMode::Automatic };
             if let Some(s) = &session {
@@ -296,6 +316,55 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_offset_follows_scenes_and_survives_restart_without_changing_video() {
+        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Playing };
+        let delay = |s: &Snapshot| s.music_delay("music.exe").as_millis();
+        for (scene, ms) in [(Scene::Recommended, 152), (Scene::Game, 137), (Scene::Movie, 232), (Scene::Music, 532)] {
+            state.change(Cmd::Scene(scene));
+            assert_eq!(delay(&state), ms);
+        }
+        state.preview(&Cmd::MusicOffset(20));
+        assert_eq!(delay(&state), 552);
+        state.cfg = serde_json::from_slice(&serde_json::to_vec(&state.cfg).unwrap()).unwrap();
+        assert_eq!(delay(&state), 552);
+        assert_eq!(state.cfg.video_delay(), 532);
+        assert_eq!(state.cfg.scene.latency(), 500);
+        state.change(Cmd::MusicOffset(-2000));
+        assert_eq!(state.cfg.music_offset_ms, -1000);
+        assert_eq!(delay(&state), 0);
+        state.change(Cmd::MusicOffset(0));
+        assert_eq!(delay(&state), 532);
+        for phase in [Phase::Connecting, Phase::Failed(Failure::Network), Phase::Computer] {
+            state.phase = phase;
+            assert_eq!(delay(&state), 0);
+        }
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.music_offset_ms, 0);
+    }
+
+    #[test]
+    fn music_delay_tracks_the_app_destination_and_first_audible_speaker() {
+        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Playing };
+        let id = state.cfg.speakers[1].id.clone();
+        state.cfg.speakers[1].delay_ms = 45;
+        state.change(Cmd::LocalDefault(true));
+        state.change(Cmd::MusicOffset(-20));
+        let ms = |s: &Snapshot| s.music_delay("Music.exe").as_millis();
+        assert_eq!(ms(&state), 0);
+        for route in [Route::Both, Route::Selected] {
+            state.change(Cmd::Route("music".into(), route));
+            assert_eq!(ms(&state), 547);
+        }
+        state.change(Cmd::Route("music".into(), Route::Speakers(vec![id])));
+        assert_eq!(ms(&state), 592);
+        state.change(Cmd::LocalDefault(false));
+        state.change(Cmd::Route("music".into(), Route::Computer));
+        assert_eq!(ms(&state), 0);
+        assert_eq!(state.music_delay("other.exe").as_millis(), 547);
+    }
+
     #[test]
     fn selecting_a_speaker_from_the_pc_only_casts_the_chosen_app() {
         let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Computer };
