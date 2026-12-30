@@ -41,6 +41,7 @@ pub(super) fn activate(note: &Note, all: &[Note], open: impl FnOnce(&str) -> boo
     let Some(click) = note.click.as_ref().filter(|_| current(note, all)) else { return Unavailable };
     let app = &note.aumid;
     let args = match body(click) {
+        Body::Link(url) if app.eq_ignore_ascii_case(CODEX) && url.starts_with("codex://threads/") => return if codex::open_thread(None, url, open) { Delivered } else { Unavailable },
         Body::Link(url) => return if open(url) { Delivered } else { Unavailable },
         Body::Background(args) => return if wpn::dispatch(app, args, "background").unwrap_or(false) { Delivered } else { Unavailable },
         Body::Foreground(args) if app.contains('!') && wpn::dispatch(app, args, "foreground").unwrap_or(false) => return Delivered,
@@ -50,10 +51,8 @@ pub(super) fn activate(note: &Note, all: &[Note], open: impl FnOnce(&str) -> boo
     // 优先使用已注册的接收方，系统回传接口只确认请求已入队。
     let send = || super::clicked(app, click) || wpn::report(note, args).is_ok();
     if let Click::Codex { arrival_ms, .. } = click {
-        return codex::activate(*arrival_ms, send, |url| {
-            // 再次核对等待期间可能被替换或撤回的通知。
-            super::read(all).is_some_and(|now| current(note, &now)) && open(url)
-        });
+        // 再次核对等待期间可能被替换或撤回的通知。
+        return codex::activate(*arrival_ms, send, || super::read(all).is_some_and(|now| current(note, &now)), open);
     }
     if send() {
         Delivered
@@ -110,6 +109,13 @@ mod tests {
         *arrival_ms += 1;
         assert!(!current(&replaced, &all));
         assert!(!current(&Note { click: second.click.clone(), ..first }, &all));
+    }
+
+    #[test]
+    fn codex_thread_links_reject_extra_arguments_before_contacting_the_window() {
+        let mut n = note(15, "ChatGPT", CODEX);
+        n.click = Some(Click::Open("codex://threads/12345678-0000-4000-8000-000000000001?prompt=extra".into()));
+        assert_eq!(activate(&n, std::slice::from_ref(&n), |_| panic!("禁止打开带附加参数的对话链接")), Activation::Unavailable);
     }
 
     #[test]

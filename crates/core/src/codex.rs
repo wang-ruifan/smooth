@@ -82,12 +82,20 @@ pub fn notification_link(id: &str) -> Option<String> {
     }
     let fields: Vec<String> = serde_json::from_str(data).ok()?;
     let [_, _, host, thread, _, ..] = fields.as_slice() else { return None };
+    if host != "local" {
+        return None;
+    }
+    thread_link(thread)
+}
+
+/// 只为完整的对话编号生成链接。
+pub fn thread_link(thread: &str) -> Option<String> {
     let uuid = thread.len() == 36
         && thread.bytes().enumerate().all(|(i, c)| match i {
             8 | 13 | 18 | 23 => c == b'-',
             _ => c.is_ascii_hexdigit(),
         });
-    (host == "local" && uuid).then(|| format!("codex://threads/{thread}"))
+    uuid.then(|| format!("codex://threads/{thread}"))
 }
 
 impl Session {
@@ -328,6 +336,8 @@ mod tests {
         let thread = "12345678-0000-4000-8000-000000000001";
         let id = format!(r#"async-question-["account","user","local","{thread}","turn","request"]"#);
         let link = format!("codex://threads/{thread}");
+        assert_eq!(thread_link(thread), Some(link.clone()));
+        assert!(thread_link(&format!("{thread}?prompt=x")).is_none());
         assert_eq!(notification_link(&id), Some(link.clone()));
         assert_eq!(notification_link(&id.replace("async-question-", "turn-")), Some(link));
         for invalid in [id.replace("local", "remote"), id.replace(thread, "bad?prompt=x"), id.replace("async-question-", "orbit-message-"), format!("{id} extra")] {
