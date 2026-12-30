@@ -148,19 +148,12 @@ pub fn draw(ui: &mut Ui, i: Island) {
             island_button(ui, Island::Memory, area.cut_top(area.h / 2.0), true);
             island_button(ui, Island::Cpu, area, true);
         }
-        Some(LoadPair::Graphics) => {
-            island_button(ui, Island::Gpu, area.cut_top(area.h / 2.0), true);
-            let s = ui.spot(area, tr("Video memory"), super::radius(st, &What::Island(i), (area.w, area.h)), Act::Toggle(What::Widget(i)));
-            s.alt = Act::Open(What::Menu(Menu::Bar));
-            s.detail = vram_detail(st);
-            s.tip = Some(format!("{} · {}", s.label, s.detail));
-        }
-        None => island_button(ui, i, area, false),
+        pair => island_button(ui, i, area, pair.is_some()),
     }
     island(&mut Flow::new(Some(ui), sh, st, ctx, i), st, ctx, i);
 }
 
-/// 为合并胶囊的两行分别保留详情、悬停和右键操作。
+/// 为每个详情面板设置一个悬停和点击区域。
 fn island_button(ui: &mut Ui, i: Island, a: Rect, paired: bool) {
     let (st, ctx) = (ui.st, ui.ctx);
     let upright = st.cfg.bar.edge.upright();
@@ -169,6 +162,9 @@ fn island_button(ui: &mut Ui, i: Island, a: Rect, paired: bool) {
         let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
         s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(Act::Open(What::Menu(Menu::Bar)));
         s.detail = detail(st, i, ctx.monitor);
+        if paired && i == Island::Gpu {
+            s.detail = format!("{} · {} {}", s.detail, tr("Video memory"), vram_detail(st));
+        }
         s.take = match st.pill(ctx.monitor) {
             Pill::Shot if i == Island::Pill => st.shot.map(|s| s.id),
             Pill::Toast if i == Island::Pill => offered(st),
@@ -2093,22 +2089,49 @@ mod tests {
                         assert_eq!(size(&st, sh, ctx, Island::Gpu), extent, "{edge:?} {form:?} {bits}");
                         sh.cut();
                         let out = easel.draw(&st, ctx, extent, |ui| draw(ui, Island::Gpu));
-                        assert_eq!(out.spots.len(), 2);
-                        for s in &out.spots {
-                            assert!(matches!(s.act, Act::Toggle(What::Widget(Island::Gpu))));
-                            assert!(matches!(s.alt, Act::Open(What::Menu(Menu::Bar))));
-                            assert!(s.tip.as_ref().is_some_and(|tip| tip.contains(&s.detail)));
-                        }
-                        assert_eq!(out.spots[0].detail, percent(load));
-                        assert_eq!(out.spots[1].label, tr("Video memory"));
-                        assert!(out.spots[1].detail.starts_with(&percent(used as f32 / 8.0)));
-                        assert_eq!(out.spots[0].r.bottom(), out.spots[1].r.y);
-                        assert_eq!(out.spots[1].r.bottom(), extent.1);
+                        assert_eq!(out.spots.len(), 1);
+                        let s = &out.spots[0];
+                        assert_eq!(s.r, rect(0.0, 0.0, extent.0, extent.1));
+                        assert_eq!(s.glow, Some(crate::views::radius(&st, &What::Island(Island::Gpu), extent)));
+                        assert!(matches!(s.act, Act::Toggle(What::Widget(Island::Gpu))));
+                        assert!(matches!(s.alt, Act::Open(What::Menu(Menu::Bar))));
+                        assert_eq!(s.label, tr("Graphics card"));
+                        assert!(s.detail.starts_with(&percent(load)));
+                        assert!(s.detail.contains(tr("Video memory")));
+                        assert!(s.detail.contains(&percent(used as f32 / 8.0)));
+                        assert!(s.detail.ends_with(&format!("{} / {}", bytes(used << 30), bytes(8 << 30))));
+                        assert!(s.tip.as_ref().is_some_and(|tip| tip.contains(&s.detail)));
                         assert!(sh.cut().is_empty());
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn gpu_pair_keeps_one_tooltip_with_argus() {
+        use super::*;
+        use crate::argus::{Request, Row, Snapshot};
+        use crate::ui::tests::{screen, Easel};
+        let easel = Easel::new();
+        let ctx = screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.gpu = GpuShows::Temperature;
+        st.stats.gpus.push(Gpu { load: 0.12, used: 6 << 30, total: 8 << 30, ..Default::default() });
+        st.argus = Some(Snapshot {
+            request: Request::new(None, Some(Island::Gpu), None).unwrap(),
+            exe: String::new(),
+            sensors: vec![],
+            rows: vec![Row { name: "render.exe".into(), value: 10.0 }],
+            history: Default::default(),
+        });
+        let extent = size(&st, &easel.gfx.shared, ctx, Island::Gpu);
+        let out = easel.draw(&st, ctx, extent, |ui| draw(ui, Island::Gpu));
+        assert_eq!(out.spots.len(), 1);
+        let tip = out.spots[0].tip.as_ref().unwrap();
+        assert!(tip.contains(&percent(0.12)));
+        assert!(tip.contains(&vram_detail(&st)));
+        assert!(tip.contains("render.exe"));
     }
 
     #[test]

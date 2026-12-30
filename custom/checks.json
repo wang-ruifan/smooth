@@ -21,6 +21,7 @@
   { "feature": "内存与 CPU 合并胶囊", "file": "crates/shell/src/views/bar.rs", "contains": "paired_load_keeps_absolute_history_and_independent_alerts" },
   { "feature": "内存与 CPU 合并胶囊", "file": "crates/shell/src/state.rs", "contains": "paired_load_respects_each_screen_and_single_meters" },
   { "feature": "GPU 与显存双曲线胶囊", "file": "crates/shell/src/views/bar.rs", "contains": "gpu_pair_matches_system_rows_and_opens_graphics_details" },
+  { "feature": "GPU 与显存双曲线胶囊", "file": "crates/shell/src/views/bar.rs", "contains": "gpu_pair_keeps_one_tooltip_with_argus" },
   { "feature": "GPU 与显存双曲线胶囊", "file": "crates/shell/src/views/bar.rs", "contains": "gpu_pair_tracks_each_cards_recent_load_and_video_memory" },
   { "feature": "GPU 与显存双曲线胶囊", "file": "crates/shell/src/views/bar.rs", "contains": "gpu_pair_refreshes_both_alerts_and_keeps_single_modes" },
   { "feature": "GPU 与显存双曲线胶囊", "file": "crates/shell/src/app.rs", "contains": "st.record_gpus(&s.gpus);" },
