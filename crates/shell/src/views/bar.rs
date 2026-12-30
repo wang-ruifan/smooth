@@ -6,7 +6,7 @@ use smooth_compose::painter::Shared;
 use smooth_compose::Align;
 use smooth_core::agents::{Maker, Phase};
 use smooth_core::bluetooth::{rings, DeviceKind};
-use smooth_core::color::{Color, Palette};
+use smooth_core::color::{rgb, Color, Palette};
 use smooth_core::config::{Ai, AtRest, Bar, Count, DateShows, Desks, Detail, DiskShows, Edge, GpuShows, Island, Marks, Meters, Percentage, Several, Showing, StartButton, Status, Symbol};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::feeds::Sky;
@@ -141,9 +141,23 @@ pub fn pill_height(st: &State, monitor: isize) -> f32 {
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx) = (ui.st, ui.ctx);
-    let (sh, upright) = (ui.p.shared(), st.cfg.bar.edge.upright());
+    let sh = ui.p.shared();
+    let mut area = ui.p.area();
+    if i == Island::Memory && st.paired_load(ctx.monitor) {
+        let upper = area.cut_top(area.h / 2.0);
+        island_button(ui, Island::Memory, upper, true);
+        island_button(ui, Island::Cpu, area, true);
+    } else {
+        island_button(ui, i, area, false);
+    }
+    island(&mut Flow::new(Some(ui), sh, st, ctx, i), st, ctx, i);
+}
+
+/// 为合并胶囊的两行分别保留详情、悬停和右键操作。
+fn island_button(ui: &mut Ui, i: Island, a: Rect, paired: bool) {
+    let (st, ctx) = (ui.st, ui.ctx);
+    let upright = st.cfg.bar.edge.upright();
     if let Some(whole) = whole(st, i, ctx.monitor) {
-        let a = ui.p.area();
         let s = ui.spot(a, &whole.0, super::radius(st, &What::Island(i), (a.w, a.h)), whole.1);
         let toast = st.toast.as_ref().filter(|_| i == Island::Pill && st.pill(ctx.monitor) == Pill::Toast);
         s.alt = toast.and_then(|t| super::note::about(st, &t.note, t.to == To::Flash)).unwrap_or(Act::Open(What::Menu(Menu::Bar)));
@@ -161,7 +175,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
             Island::Ai => Some(s.detail.clone()).filter(|d| !d.is_empty()),
             Island::ShowDesktop => Some(s.label.clone()),
             // What was left out, and which number it is.
-            i if i.meter() && (upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
+            i if i.meter() && (paired || upright || st.cfg.bar.meters != Meters::Full) => Some(format!("{} · {}", s.label, s.detail)),
             Island::ScreenTime | Island::Github if upright => Some([s.label.as_str(), &s.detail].join(" · ").trim_end_matches(" · ").into()),
             Island::Pill if st.pill(ctx.monitor) != Pill::Idle => None,
             Island::Pill if st.cfg.pill.at_rest == AtRest::Dot => Some(s.label.clone()),
@@ -169,13 +183,19 @@ pub fn draw(ui: &mut Ui, i: Island) {
             _ => None,
         };
     }
-    island(&mut Flow::new(Some(ui), sh, st, ctx, i), st, ctx, i);
 }
 
-/// The meters, which need no new picture while what they say stays the same.
-pub fn meters(st: &State) -> [(u32, String); 5] {
+/// 比较读数和警戒色，避免四舍五入掩盖变色。
+pub fn meters(st: &State) -> [(u32, String, Option<Color>); 5] {
     use super::topic::*;
-    [(MEMORY, Island::Memory), (CPU, Island::Cpu), (GPU, Island::Gpu), (DISKS, Island::Disk), (TRAFFIC, Island::Network)].map(|(t, i)| (t, detail(st, i, 0)))
+    [(MEMORY, Island::Memory), (CPU, Island::Cpu), (GPU, Island::Gpu), (DISKS, Island::Disk), (TRAFFIC, Island::Network)].map(|(t, i)| {
+        let tint = match i {
+            Island::Memory => Some(load_color(&st.pal, part(st.stats.mem_used, st.stats.mem_total))),
+            Island::Cpu => Some(load_color(&st.pal, st.stats.cpu)),
+            _ => None,
+        };
+        (t, detail(st, i, 0), tint)
+    })
 }
 /// Those with a curve. It moves on even then.
 pub fn curves(st: &State) -> u32 {
@@ -305,12 +325,15 @@ pub fn percent(v: f32) -> String {
     smooth_core::i18n::percent((v.clamp(0.0, 1.0) * 100.0).round() as u32)
 }
 pub fn load_color(c: &Palette, v: f32) -> Color {
+    load_tint(c, v, c.accent)
+}
+fn load_tint(c: &Palette, v: f32, normal: Color) -> Color {
     if v > 0.92 {
         c.bad
     } else if v > 0.8 {
         c.warn
     } else {
-        c.accent
+        normal
     }
 }
 /// The empty part next to it. That is all there is to see of a limit with nothing left, so it has to say so.
@@ -640,16 +663,16 @@ fn busy(f: &mut Flow, form: Meters, glyph: char, load: Option<f32>, lately: &std
     f.add(52.0, |ui, r| curve(ui, rect(r.x, 11.0, r.w, r.h - 22.0), lately, 30, 1.6));
 }
 
-const TRAFFIC_SAMPLES: usize = 16;
+pub(crate) const METER_SAMPLES: usize = 16;
 
 fn network_speeds(st: &State) -> [String; 2] {
     [st.stats.up, st.stats.down].map(|v| speed(&st.cfg.bar, v))
 }
 
 /// 按行排列上传和下载曲线，分别按近期峰值缩放。
-fn traffic_curves(st: &State) -> [[f32; TRAFFIC_SAMPLES]; 2] {
-    let mut rows = [[0.0; TRAFFIC_SAMPLES]; 2];
-    for (i, &(down, up)) in (0..TRAFFIC_SAMPLES).rev().zip(st.traffic.iter().rev()) {
+fn traffic_curves(st: &State) -> [[f32; METER_SAMPLES]; 2] {
+    let mut rows = [[0.0; METER_SAMPLES]; 2];
+    for (i, &(down, up)) in (0..METER_SAMPLES).rev().zip(st.traffic.iter().rev()) {
         rows[0][i] = up;
         rows[1][i] = down;
     }
@@ -672,31 +695,79 @@ fn network_columns(mut row: Rect, numbers: f32, reserve: f32, units: f32) -> [Re
     [arrow, value, unit, row.inset(0.0, 3.5)]
 }
 
-fn network(f: &mut Flow, st: &State) {
+/// 分别按内存和 CPU 的当前占用率应用警戒色。
+fn paired_colors(c: &Palette, loads: [f32; 2]) -> [Color; 2] {
+    let normal = if c.edge.is_some() {
+        [c.text; 2]
+    } else if c.dark {
+        [rgb(0x74dfed), rgb(0xffac85)]
+    } else {
+        [rgb(0x076e81), rgb(0xab4a19)]
+    };
+    std::array::from_fn(|i| load_tint(c, loads[i], normal[i]))
+}
+
+/// 按固定的 0 到 100% 刻度取最近的占用率。
+fn load_curves(st: &State) -> [[f32; METER_SAMPLES]; 2] {
+    [&st.memory, &st.cpu].map(|history| {
+        let mut points = [history.front().copied().unwrap_or_default(); METER_SAMPLES];
+        for (point, value) in points.iter_mut().rev().zip(history.iter().rev()) {
+            *point = *value;
+        }
+        points
+    })
+}
+
+const LOAD_ICONS: [char; 2] = [g::MEMORY, g::CPU];
+
+/// 复用网速的两行布局，固定胶囊宽度和曲线右端。
+fn meter_rows(f: &mut Flow, st: &State, paired: bool) {
     const MIN_PLOT: f32 = 34.0;
     let (c, bar) = (f.c, &st.cfg.bar);
-    let [up, down] = network_speeds(st);
+    let loads = [part(st.stats.mem_used, st.stats.mem_total), st.stats.cpu];
+    let colors = if paired { paired_colors(&c, loads) } else { [c.good, c.accent] };
+    if f.down {
+        for (i, v) in loads.into_iter().enumerate() {
+            f.gap(if i == 0 { 1.0 } else { 4.0 });
+            f.add(14.0, |ui, r| ui.p.icon(LOAD_ICONS[i], r, 12.0, colors[i]));
+            f.text(&percent(v), 10.0, 400, c.text);
+        }
+        return;
+    }
+    let readings = if paired { loads.map(percent) } else { network_speeds(st) };
+    let suffix = if paired { smooth_core::i18n::percent("") } else { String::new() };
+    let parts = readings.each_ref().map(|s| {
+        if paired {
+            s.strip_suffix(&suffix).map_or((s.as_str(), ""), |v| (v, suffix.trim()))
+        } else {
+            s.split_once(' ').unwrap_or((s, ""))
+        }
+    });
     let wide = wide_speed(bar);
-    let parts = [&up, &down, &wide].map(|s| s.split_once(' ').unwrap_or((s, "")));
+    let (max_number, max_unit) = wide.split_once(' ').unwrap_or((&wide, ""));
     // 对齐两行数字和单位，按较宽的一行确定曲线起点。
-    let numbers = parts[..2].iter().map(|(v, _)| f.wide(v, 12.5, 600)).fold(0.0, f32::max).ceil() + 1.0;
+    let numbers = parts.iter().map(|(v, _)| f.wide(v, 12.5, 600)).fold(0.0, f32::max).ceil() + 1.0;
     // 预留四位数，容纳四舍五入后的 1000 Kbps。
-    let reserve = numbers.max(f.wide(if bar.bits { "1000" } else { parts[2].0 }, 12.5, 600).ceil() + 1.0);
-    let units = parts[..2].iter().map(|(_, u)| f.wide(u, 10.5, 400)).fold(0.0, f32::max).ceil() + 1.0;
-    let unit_reserve = units.max(f.wide(parts[2].1, 10.5, 400).ceil() + 1.0);
+    let reserve = numbers.max(f.wide(if bar.bits { "1000" } else { max_number }, 12.5, 600).ceil() + 1.0);
+    let units = parts.iter().map(|(_, u)| f.wide(u, 10.5, 400)).fold(0.0, f32::max).ceil() + 1.0;
+    let unit_reserve = units.max(f.wide(max_unit, 10.5, 400).ceil() + 1.0);
     let full = bar.meters == Meters::Full;
     f.add(11.0 + reserve + 2.0 + unit_reserve + if full { MIN_PLOT + TRAFFIC_GAP } else { 0.0 }, |ui, r| {
-        let curves = full.then(|| traffic_curves(st));
-        for (i, (arrow, col)) in [("↑", c.good), ("↓", c.accent)].into_iter().enumerate() {
+        let curves = full.then(|| if paired { load_curves(st) } else { traffic_curves(st) });
+        for (i, col) in colors.into_iter().enumerate() {
             let (v, unit) = parts[i];
             let row = r.center(r.w, 16.0).offset(0.0, if i == 0 { -8.0 } else { 8.0 });
             let [icon, value, label, plot] = network_columns(row, numbers, reserve, units);
-            ui.center(arrow, icon, 13.0, 600, col);
+            if paired {
+                ui.p.icon(LOAD_ICONS[i], icon, 11.0, col);
+            } else {
+                ui.center(["↑", "↓"][i], icon, 13.0, 600, col);
+            }
             ui.right(v, value, 12.5, 600, c.text);
             ui.text(unit, label, 10.5, 400, c.dim);
             if let Some(curves) = &curves {
                 let points = &curves[i];
-                ui.p.chart(plot, points, 1.4, if points == &[0.0; TRAFFIC_SAMPLES] { c.track } else { col }, true);
+                ui.p.chart(plot, points, 1.4, if !paired && points == &[0.0; METER_SAMPLES] { c.track } else { col }, true);
             }
         }
     });
@@ -831,17 +902,19 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         true => st.cfg.bar.meters,
         false => Meters::Full,
     };
+    let paired = i == Island::Memory && st.paired_load(ctx.monitor);
     // A ring is as far from the round end as from the edges.
     let (before, after) = match form {
         _ if f.down => (8.0, 9.0),
-        Meters::Full if i == Island::Network => (9.0, 11.0),
-        _ if i == Island::Network => (12.0, 12.0),
+        Meters::Full if paired || i == Island::Network => (9.0, 11.0),
+        _ if paired || i == Island::Network => (12.0, 12.0),
         Meters::Full => (10.0, 14.0),
         Meters::Compact => (8.0, 11.0),
         Meters::Number => (12.0, 12.0),
     };
     f.gap(before);
     match i {
+        Island::Memory if paired => meter_rows(f, st, true),
         Island::Memory => filled(f, form, g::MEMORY, st.stats.mem_used, st.stats.mem_total),
         Island::Cpu => busy(f, form, g::CPU, Some(st.stats.cpu), &st.cpu),
         Island::Gpu => match gpu(st) {
@@ -891,7 +964,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.text(unit, 10.0, 400, c.dim);
             }
         }
-        Island::Network => network(f, st),
+        Island::Network => meter_rows(f, st, false),
         Island::Ai => {
             let cfg = &st.cfg.ai;
             let status = codex_on_bar(st);
@@ -1905,6 +1978,70 @@ mod tests {
     }
 
     #[test]
+    fn paired_load_matches_network_and_opens_each_row() {
+        use super::*;
+        use crate::ui::tests::{screen, Easel};
+        let easel = Easel::new();
+        let sh = &easel.gfx.shared;
+        let ctx = screen(1080.0);
+        let mut st = State::new(Default::default(), plain());
+        st.stats.mem_total = 100;
+        for edge in Edge::ALL.iter().copied() {
+            st.cfg.bar.edge = edge;
+            for form in [Meters::Full, Meters::Compact, Meters::Number] {
+                st.cfg.bar.meters = form;
+                for bits in [false, true] {
+                    st.cfg.bar.bits = bits;
+                    let extent = size(&st, sh, ctx, Island::Network);
+                    for (memory, cpu) in [(0, 4), (80, 58), (100, 100)] {
+                        st.stats.mem_used = memory;
+                        st.stats.cpu = cpu as f32 / 100.0;
+                        assert_eq!(size(&st, sh, ctx, Island::Memory), extent, "{edge:?} {form:?} {bits}");
+                        sh.cut();
+                        let out = easel.draw(&st, ctx, extent, |ui| draw(ui, Island::Memory));
+                        assert_eq!(out.spots.len(), 2);
+                        for (spot, i) in out.spots.iter().zip([Island::Memory, Island::Cpu]) {
+                            assert!(matches!(spot.act, Act::Toggle(What::Widget(row)) if row == i));
+                            assert_eq!(spot.detail, detail(&st, i, ctx.monitor));
+                            assert!(spot.tip.is_some());
+                        }
+                        assert_eq!(out.spots[0].r.bottom(), out.spots[1].r.y);
+                        assert_eq!(out.spots[1].r.bottom(), extent.1);
+                        assert!(sh.cut().is_empty());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn paired_load_keeps_absolute_history_and_independent_alerts() {
+        use super::*;
+        let mut st = State::new(Default::default(), plain());
+        st.memory.extend([0.75, 0.8]);
+        st.cpu.extend([1.0; 44]);
+        st.cpu.extend([0.25; 16]);
+        let [memory, cpu] = load_curves(&st);
+        assert_eq!(&memory[14..], &[0.75, 0.8]);
+        assert_eq!(cpu, [0.25; 16]);
+        st.stats.cpu = 0.92;
+        let was = meters(&st);
+        st.stats.cpu = 0.921;
+        let now = meters(&st);
+        assert_eq!(was[1].1, now[1].1);
+        assert_ne!(was[1].2, now[1].2);
+        for dark in [false, true] {
+            let c = Palette::new(dark, rgb(0x507afa), 0.8);
+            let normal = paired_colors(&c, [0.8, 0.8]);
+            assert_ne!(normal[0], normal[1]);
+            assert!(normal.iter().all(|v| ![c.good, c.accent, c.warn, c.bad].contains(v)));
+            assert_eq!(paired_colors(&c, [0.801, 0.6]), [c.warn, normal[1]]);
+            assert_eq!(paired_colors(&c, [0.5, 0.92]), [normal[0], c.warn]);
+            assert_eq!(paired_colors(&c, [0.93, 0.921]), [c.bad, c.bad]);
+        }
+    }
+
+    #[test]
     fn network_rows_keep_their_width_across_speeds() {
         use super::*;
         use crate::ui::tests::{screen, Easel};
@@ -2028,6 +2165,7 @@ mod tests {
         let sh = smooth_compose::Gfx::fonts().unwrap();
         let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
         let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.put(Island::Cpu, None);
         st.stats.gpus = vec![Gpu { celsius: Some(50.0), total: 8 << 30, ..Default::default() }];
         for shows in GpuShows::ALL {
             st.cfg.bar.gpu = *shows;

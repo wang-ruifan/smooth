@@ -1336,7 +1336,7 @@ impl Surface {
             let left = was.leave(out);
             self.old.push((was, Instant::now() + out));
             entered.and(left)?;
-        } else if sized || other || dirty & views::topics(what) != 0 {
+        } else if sized || other || dirty & views::topics(cx.st, cx.ctx.monitor, what) != 0 {
             self.page.paint(cx, &self.glass, what, r, false)?;
         }
         self.rect = r;

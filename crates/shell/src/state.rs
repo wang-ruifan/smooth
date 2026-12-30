@@ -700,6 +700,8 @@ pub struct State {
     pub keyboard_until: Option<Instant>,
 
     pub stats: os::stats::Stats,
+    /// 记录与 CPU 同步采样的内存占用率。
+    pub memory: VecDeque<f32>,
     pub cpu: VecDeque<f32>,
     /// The load of the graphics card that is shown.
     pub gpu: smooth_core::gpu::Past,
@@ -922,6 +924,7 @@ impl State {
             keyboard: Default::default(),
             keyboard_until: None,
             stats: Default::default(),
+            memory: Default::default(),
             cpu: Default::default(),
             gpu: Default::default(),
             traffic: Default::default(),
@@ -1228,10 +1231,25 @@ impl State {
     pub fn hide_on(&self, monitor: isize) -> Hide {
         self.cfg.bar.hide_on(self.key(monitor))
     }
+    /// 判断当前屏幕是否同时显示内存和 CPU。
+    pub fn paired_load(&self, monitor: isize) -> bool {
+        let bar = &self.cfg.bar;
+        let key = self.key(monitor);
+        [Island::Memory, Island::Cpu].into_iter().all(|i| bar.zone(i).is_some() && bar.is_on(i, key))
+    }
+    /// 将合并后的 CPU 面板定位到内存胶囊。
+    pub fn bar_slot(&self, monitor: isize, i: Island) -> Island {
+        if i == Island::Cpu && self.paired_load(monitor) {
+            Island::Memory
+        } else {
+            i
+        }
+    }
     /// The islands of a screen, from left to right.
     pub fn islands_on(&self, monitor: isize) -> impl Iterator<Item = Island> + '_ {
         let key = self.key(monitor);
-        self.cfg.bar.islands().filter(move |i| self.cfg.bar.is_on(*i, key))
+        let paired = self.paired_load(monitor);
+        self.cfg.bar.islands().filter(move |i| (!paired || *i != Island::Cpu) && self.cfg.bar.is_on(*i, key))
     }
     /// The app buttons of one screen.
     pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
@@ -1670,6 +1688,25 @@ pub mod tests {
         assert_eq!(v.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), ["p1", "p2", "p3", r"\\.\DISPLAY4", r"\\.\DISPLAY5"]);
     }
     #[test]
+    fn paired_load_respects_each_screen_and_single_meters() {
+        use crate::views::{topic, topics};
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let display = |monitor, key: &str| Display { monitor, key: key.into(), name: key.into() };
+        st.displays = vec![display(1, "desk"), display(2, "tv")];
+        let visible = |st: &State, monitor| st.islands_on(monitor).filter(|i| matches!(i, Island::Memory | Island::Cpu)).collect::<Vec<_>>();
+        for (hidden, kept) in [(Island::Memory, Island::Cpu), (Island::Cpu, Island::Memory)] {
+            st.cfg.bar.on_screen("tv", |s| s.without = vec![hidden]);
+            assert_eq!(visible(&st, 1), [Island::Memory]);
+            assert_eq!(st.bar_slot(1, Island::Cpu), Island::Memory);
+            assert_eq!(topics(&st, 1, &What::Island(Island::Memory)), topic::MEMORY | topic::CPU);
+            assert_eq!(visible(&st, 2), [kept]);
+            assert!(!st.paired_load(2));
+            assert_eq!(st.bar_slot(2, kept), kept);
+            assert_eq!(topics(&st, 2, &What::Island(Island::Memory)), topic::MEMORY);
+        }
+    }
+
+    #[test]
     fn what_is_said_of_one_screen_counts_beside_others() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
         let display = |monitor, key: &str| Display { monitor, key: key.into(), name: key.into() };
@@ -1677,10 +1714,10 @@ pub mod tests {
         st.cfg.bar.on_screen("tv", |s| (s.hide, s.without) = (Some(Hide::Always), vec![Island::Status]));
         st.only = Some("tv".into());
         assert_eq!((st.hide_on(1), st.hide_on(2), st.only().map(|d| d.monitor)), (Hide::Never, Hide::Always, Some(2)));
-        assert_eq!((st.islands_on(1).count(), st.islands_on(2).count()), (7, 6));
+        assert_eq!((st.islands_on(1).count(), st.islands_on(2).count()), (6, 5));
         // Alone, a screen without a clock would be the only one there is.
         st.displays.remove(0);
-        assert_eq!((st.hide_on(2), st.islands_on(2).count(), st.only()), (Hide::Never, 7, None));
+        assert_eq!((st.hide_on(2), st.islands_on(2).count(), st.only()), (Hide::Never, 6, None));
     }
     #[test]
     fn the_calendar_turns_by_what_it_shows() {

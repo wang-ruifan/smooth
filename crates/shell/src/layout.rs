@@ -151,8 +151,9 @@ pub fn widget_owner(what: &What) -> Option<Island> {
     }
 }
 /// Opening one panel closes the one before, which can move its island.
-pub fn anchored(what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
+pub fn anchored(st: &State, monitor: isize, what: &What, from: Rect, places: &[(Island, Rect)]) -> Rect {
     let Some(island) = widget_owner(what) else { return from };
+    let island = st.bar_slot(monitor, island);
     places.iter().find(|p| p.0 == island).map_or(from, |p| p.1)
 }
 
@@ -511,6 +512,7 @@ mod tests {
         let sh = shared();
         let (mut ctx, mut st) = screen(1000.0, 900.0);
         spread(&mut st);
+        st.cfg.bar.right[1] = Island::Gpu;
         let v = islands(&st, &sh, &mut ctx, None);
         let on = |i| v.iter().any(|x| x.0 == i);
         assert!(on(Island::ShowDesktop) && !on(Island::Cpu), "{v:?}");
@@ -610,14 +612,14 @@ mod tests {
         let open = islands(&st, &sh, &mut ctx, Some((Island::Pill, (640.0, 615.0))));
         let rest = islands(&st, &sh, &mut ctx, None);
         let at = |places: &[(Island, Rect)], i| places.iter().find(|p| p.0 == i).unwrap().1;
-        for (what, i) in [(What::Weather, Island::Status), (What::Widget(Island::Cpu), Island::Cpu)] {
+        for (what, i) in [(What::Weather, Island::Status), (What::Widget(Island::Cpu), Island::Memory), (What::Widget(Island::Memory), Island::Memory)] {
             let (old, new) = (at(&open, i), at(&rest, i));
             assert_ne!(old, new, "an open panel moves its neighbours");
-            assert_eq!(anchored(&what, old, &rest), new);
-            assert_eq!(anchored(&what, old, &[]), old);
+            assert_eq!(anchored(&st, ctx.monitor, &what, old, &rest), new);
+            assert_eq!(anchored(&st, ctx.monitor, &what, old, &[]), old);
         }
         let button = rect(902.0, 1033.0, 36.0, 32.0);
-        assert_eq!(anchored(&What::Widget(Island::Apps), button, &rest), button);
+        assert_eq!(anchored(&st, ctx.monitor, &What::Widget(Island::Apps), button, &rest), button);
     }
 
     #[test]
@@ -694,7 +696,9 @@ mod tests {
             islands(&st, &sh, &mut ctx, None)
         };
         let before = row(99);
-        assert_eq!(before.len(), 5);
+        assert_eq!(before.len(), 4);
+        assert_eq!(before[0].0, Island::Memory);
+        assert!(before.iter().all(|(i, _)| *i != Island::Cpu));
         assert_eq!(row(100), before);
     }
     #[test]

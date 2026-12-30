@@ -90,7 +90,7 @@ pub fn title(st: &State, w: &What) -> String {
     }
 }
 
-pub fn topics(w: &What) -> u32 {
+pub fn topics(st: &State, monitor: isize, w: &What) -> u32 {
     use smooth_core::config::Island as I;
     use topic::*;
     match w {
@@ -100,6 +100,7 @@ pub fn topics(w: &What) -> u32 {
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Desktops) => APPS,
         What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
+        What::Island(I::Memory) if st.paired_load(monitor) => MEMORY | CPU,
         What::Island(I::Memory) => MEMORY,
         What::Island(I::Cpu) => CPU,
         What::Island(I::Gpu) => GPU,

@@ -836,7 +836,13 @@ impl App {
             _ => None,
         };
         let hover = match self.hover {
-            Some((_, Slot::Bar(i), _)) if self.shown.panel.is_none() && self.shown.menu.is_none() => Some(i),
+            Some((win, slot @ Slot::Bar(i), place)) if i.meter() && self.shown.panel.is_none() && self.shown.menu.is_none() => {
+                let spot = place.and_then(|p| self.screens.iter().find(|s| s.input == win)?.spot(slot, p));
+                match spot.map(|(s, _)| &s.act) {
+                    Some(Act::Toggle(What::Widget(row))) => Some(*row),
+                    _ => Some(i),
+                }
+            }
             _ => None,
         };
         let request = crate::argus::Request::new(panel, hover, self.st.load_at);
@@ -1823,9 +1829,13 @@ impl App {
             }
             Msg::Stats(s, top) => {
                 let was = views::bar::meters(st);
+                st.memory.push_back(bar::part(s.mem_used, s.mem_total));
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
                 st.gpu.next(s.gpus.iter().map(|g| (g.id, g.load)), 60);
+                while st.memory.len() > bar::METER_SAMPLES {
+                    st.memory.pop_front();
+                }
                 while st.cpu.len() > 60 {
                     st.cpu.pop_front();
                 }
@@ -2856,7 +2866,7 @@ impl App {
             None => self.here(),
         });
         let island = match &what {
-            What::Widget(i) => *i,
+            What::Widget(i) => self.st.bar_slot(monitor, *i),
             What::Weather | What::Calendar | What::Quick(_) | What::HomePod(_) => Island::Status,
             What::Start if floats(&self.st, &what) => Island::Apps,
             What::Windows(_) => Island::Apps,

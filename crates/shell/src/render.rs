@@ -144,6 +144,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" | "bar-maximised" => return Some(vec![]),
+        "memory-cpu" => {
+            st.stats.mem_used = st.stats.mem_total * 4 / 5;
+            st.stats.cpu = 0.58;
+            st.memory = [0.61, 0.61, 0.62, 0.62, 0.62, 0.66, 0.66, 0.68, 0.68, 0.68, 0.72, 0.75, 0.75, 0.78, 0.79, 0.8].into();
+            st.cpu = [0.21, 0.18, 0.26, 0.24, 0.25, 0.2, 0.86, 0.47, 0.31, 0.51, 0.45, 0.57, 0.33, 0.27, 0.45, 0.58].into();
+            What::Island(Island::Memory)
+        }
         "homepod" | "homepod-pair" | "homepod-apps" | "homepod-speakers" | "homepod-pick" | "homepod-bar" | "homepod-bar-pc" | "homepod-quick" | "homepod-sound" | "homepod-quick-pc" | "homepod-offline" | "homepod-idle" => {
             use os::homepod::{Failure, Phase, Route};
             st.cfg.quick.homepod = true;
@@ -954,7 +961,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect, scroll: f3
 }
 /// Where that would be opened from: its island, or one of the apps.
 fn source(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> Rect {
-    let owner = overlay::panel_owner(w).filter(|_| *w != What::Start).unwrap_or(Island::Apps);
+    let owner = overlay::panel_owner(w).filter(|_| *w != What::Start).map(|i| st.bar_slot(ctx.monitor, i)).unwrap_or(Island::Apps);
     let r = layout::islands(st, sh, &mut ctx, None).into_iter().find(|i| i.0 == owner).map_or(Rect::default(), |i| i.1);
     if owner != Island::Apps {
         return r;
@@ -1220,6 +1227,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     for i in 0..60 {
         st.gpu.next([(1, 0.22 + 0.12 * (i as f32 * 0.21).sin()), (2, 0.03)].into_iter(), 60);
     }
+    st.memory = (0..16).map(|i| 27.0 / 32.0 - (15 - i) as f32 * 0.009).collect();
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
