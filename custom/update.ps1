@@ -5,7 +5,8 @@ param(
     [switch]$Custom,
     [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedCommit,
     [ValidatePattern('^[0-9a-f]{40}$')][string]$RunningCommit,
-    [switch]$Rebuild
+    [switch]$Rebuild,
+    [switch]$PrepareReview
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,6 @@ $personal = @('https://github.com/wang-ruifan/smooth.git','git@github.com:wang-r
 $tagPattern = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 $env:GIT_TERMINAL_PROMPT = '0'
 $env:GCM_INTERACTIVE = 'never'
-. "$PSScriptRoot\resolve.ps1" -Check:$Check
 . "$PSScriptRoot\review.ps1"
 
 # 只接受 GitHub 标记为最新正式版的跳转地址。
@@ -219,6 +219,10 @@ function Invoke-Sync {
         }
     }
     if ([version]$version -lt [version]$localVersion) { throw "本地 $localVersion 比 $tag 新，已停止降级。" }
+    if ($PrepareReview -and !$merge) {
+        Show-Step 100 "已包含 $tag，无需合并。"
+        return
+    }
     if (!$merge -and $source -eq $base -and !$inApp -and !$Rebuild -and (Test-Path "$root\out\custom\smooth.exe") -and
         (Test-Path "$sync\built.txt") -and (Get-Content "$sync\built.txt" -Raw).Trim() -eq $base) {
         if (!$Custom) { Publish-Custom $base }
@@ -245,7 +249,15 @@ function Invoke-Sync {
     }
     try {
         if ($merge -and (Read-Work rev-parse --verify MERGE_HEAD) -ne $target) { throw '待解决的合并目标已变化，请检查隔离目录。' }
-        if ($merge) { $review = Get-MergeReview $fresh }
+        if ($merge) {
+            $review = Get-MergeReview $fresh
+            if ($PrepareReview) {
+                if ($review.thread) { Write-Host "THREAD $($review.thread)" }
+                else { Write-Host "PROMPT $(Get-ReviewPrompt $review)" }
+                return
+            }
+            if ($review.features -isnot [array]) { throw '请在 smooth 项目中发送预填的提示词，等 Codex 比对完成后重试。点击 Codex 或运行 Resolve.cmd 返回。' }
+        }
         if (Read-Work ls-files -u) { throw '请在 Codex 桌面对话中处理冲突后重试。点击 Codex 或运行 Resolve.cmd 返回对话。' }
         if ((Read-Work diff --name-only) -or (Read-Work ls-files --others --exclude-standard)) {
             throw '隔离目录中有未暂存的改动，请检查后逐项暂存。'
@@ -305,6 +317,7 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 
 $lock = $null
 try {
+    if ($PrepareReview -and ($Custom -or $Check -or $Rebuild)) { throw '准备比对仅适用于官方更新。' }
     if (($Custom -and $ExpectedTag) -or (!$Custom -and ($ExpectedCommit -or $RunningCommit)) -or ([bool]$ExpectedCommit -ne [bool]$RunningCommit)) {
         throw '请分别指定正式版标签或定制版提交。'
     }

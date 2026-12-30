@@ -20,27 +20,28 @@ function Build-Candidate([string]$Version, [string]$Commit, [string[]]$Approved)
     Set-Content -LiteralPath "$sync\candidate.exe" -Value $Commit -Encoding ascii
 }
 
-function Invoke-CodexReview {
-    $calls.reviews++
-    if (!$report) { throw '模拟比对失败' }
-    $line = @{type='item.completed'; item=@{type='agent_message'; text=$report}} | ConvertTo-Json -Compress
-    Read-CodexResult (@(
-        '{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}'
-        '{"type":"item.completed","item":{"type":"agent_message","text":"比对中"}}'
-        $line
-        '{"type":"turn.completed"}'
-    ) -join [Environment]::NewLine)
+function Open-ReviewLink([string]$Url) {
+    $calls.opens++
+    $calls.link = $Url
 }
 
-function Open-CodexThread([string]$Thread) {
-    if ($Thread -cne '0199a213-81c0-7800-8aa1-bbab2a035a53') { throw '打开了错误的对话。' }
-    $calls.opens++
+function Send-TestReview([string]$Report) {
+    $base = Read-Work rev-parse HEAD
+    $target = Read-Work rev-parse MERGE_HEAD
+    $id = (Read-DesktopReview).request
+    $thread = '0199a213-81c0-7800-8aa1-bbab2a035a53'
+    Set-DesktopReview $id $thread
+    if ((Get-ReviewLink (Read-DesktopReview)) -cne "codex://threads/$thread") { throw '未回到原对话。' }
+    Assert-Stopped { Set-DesktopReview ('0' * 32) $thread $Report } '本轮更新'
+    Assert-Stopped { Set-DesktopReview $id ([guid]::NewGuid().ToString()) $Report } '本轮更新'
+    Assert-Stopped { Set-DesktopReview $id $thread '未知功能' } '未登记'
+    if ($null -ne (Read-DesktopReview).features) { throw '未完成比对就放行了更新。' }
+    Set-DesktopReview $id $thread $Report
 }
 
 function Test-CustomUpdate {
-    $calls = @{ reviews = 0; opens = 0 }
+    $calls = @{ opens = 0 }
     $releaseTag = 'v1.1.0'
-    $report = '未发现功能重叠。'
     $root = Join-Path $fixture 'local'
     $sync = Join-Path $root 'out\sync'
     $work = Join-Path $sync 'custom-work'
@@ -54,7 +55,9 @@ function Test-CustomUpdate {
     Invoke-RemoteGit config user.email smooth@example.invalid | Out-Null
     Set-Content "$remote\.gitignore" '/out/' -Encoding ascii
     Set-Content "$remote\Cargo.toml" @('[workspace.package]', 'version = "1.0.0"') -Encoding ascii
-    Invoke-RemoteGit add .gitignore Cargo.toml | Out-Null
+    [IO.Directory]::CreateDirectory("$remote\custom") | Out-Null
+    Set-Content "$remote\custom\checks.json" '[]' -Encoding ascii
+    Invoke-RemoteGit add .gitignore Cargo.toml custom/checks.json | Out-Null
     Invoke-RemoteGit commit -m base | Out-Null
     $RunningCommit = Invoke-RemoteGit rev-parse HEAD
     Read-Git init -b custom | Out-Null
@@ -93,7 +96,7 @@ function Test-CustomUpdate {
     Assert-Stopped { Invoke-Sync } '独立提交'
     if ((Read-Git rev-parse HEAD) -ne $localHead) { throw '本地独立提交被覆盖。' }
 
-    if ($calls.reviews -or $calls.opens) { throw '个人更新不应调用 Codex。' }
+    if ($calls.opens -or (Test-Path "$sync\review.json")) { throw '个人更新不应调用 Codex。' }
 
     # 验证正式版构建失败后仍能继续合并。
     Invoke-RemoteGit tag v1.1.0 | Out-Null
@@ -103,6 +106,12 @@ function Test-CustomUpdate {
     $ExpectedCommit = $null
     $work = Join-Path $sync 'work'
     $failBuild = $true
+    $PrepareReview = $true
+    Invoke-Sync
+    if ($calls.opens -or !(Test-Path "$sync\codex.md")) { throw '从 Codex 同步时应直接返回任务。' }
+    Send-TestReview '无重叠'
+    Invoke-Sync
+    $PrepareReview = $false
     Assert-Stopped { Invoke-Sync } '模拟构建失败'
     if ((Read-Git rev-parse HEAD) -ne $localHead -or (Read-Work rev-parse MERGE_HEAD) -ne (Invoke-RemoteGit rev-parse HEAD)) { throw '未保留正式版合并状态。' }
     Assert-Stopped { $Custom = $true; Invoke-Sync } '请先完成隔离目录中的正式版更新'
@@ -110,15 +119,13 @@ function Test-CustomUpdate {
     Invoke-Sync
     if ((Read-Git rev-parse HEAD) -ne (Get-Content "$sync\candidate.exe") -or (Read-Git rev-parse 'HEAD^1') -ne $localHead -or
         (Read-Git rev-parse 'HEAD^2') -ne (Invoke-RemoteGit rev-parse HEAD) -or (Test-Path $work)) { throw '正式版合并提交不匹配。' }
-    if ($calls.reviews -ne 1 -or $calls.opens) { throw '无冲突的重试应复用只读结果，不打开桌面。' }
+    if ($calls.opens) { throw '无冲突的重试应复用只读结果，不打开桌面。' }
     Test-OfficialReview
     Write-Host '定制版和正式版同步测试通过。'
 }
 
 function Test-OfficialReview {
-    Assert-Stopped { Read-CodexResult '{"type":"thread.started","thread_id":"id"}' } '不完整'
-    Assert-Stopped { Read-CodexResult '{"type":"turn.failed"}' } '比对失败'
-    [IO.Directory]::CreateDirectory("$root\custom") | Out-Null
+    Assert-Stopped { Get-ReviewLink @{ thread = 'bad?id' } } '编号无效'
     $rules = @(
         @{ feature = '任务栏网速'; file = 'local.txt'; contains = 'local' }
         @{ feature = '通知'; file = 'feature.txt'; contains = 'custom' }
@@ -136,15 +143,17 @@ function Test-OfficialReview {
     $target = Invoke-RemoteGit rev-parse HEAD
 
     # 验证跨文件功能重叠也会阻止快进。
-    $report = ''
-    Assert-Stopped { Invoke-Sync } '模拟比对失败'
-    Assert-Stopped { Get-ReviewFeatures '无法比对' $false } '未完成比对'
-    Assert-Stopped { Get-ReviewFeatures '待选择：未知功能' $false } '未登记'
-    $report = '待选择：任务栏网速、通知'
-    Assert-Stopped { Invoke-Sync } '选择每项功能'
+    Assert-Stopped { Invoke-Sync } '预填'
+    Assert-Stopped { Invoke-Sync } '预填'
+    $link = [Uri]::UnescapeDataString($calls.link)
+    if (!$link.StartsWith("codex://new?path=$root&prompt=") -or !$link.Contains('out/sync/codex.md') -or
+        !$link.Contains((Read-DesktopReview).request)) { throw '未使用主项目路径和本轮提示词。' }
+    Send-TestReview '任务栏网速、通知'
+    $record = Read-DesktopReview
+    Assert-Stopped { Set-DesktopReview $record.request $record.thread '无重叠' } '不同的比对结果'
     Assert-Stopped { Invoke-Sync } '选择每项功能'
     $task = Get-Content "$sync\codex.md" -Raw -Encoding UTF8
-    if ($calls.opens -ne 1 -or $calls.reviews -ne 3 -or (Read-Git rev-parse HEAD) -ne $base -or (Read-Work ls-files -u) -or
+    if ($calls.opens -ne 1 -or (Read-Git rev-parse HEAD) -ne $base -or (Read-Work ls-files -u) -or
         !$task.Contains('Codex 对话内用原生预览') -or !$task.Contains('A 保留定制、B 使用官方、C 两者融合')) {
         throw '功能比对、对话复用或预览提示词有误。'
     }
@@ -182,10 +191,10 @@ function Test-OfficialReview {
     Invoke-RemoteGit add Cargo.toml local.txt | Out-Null
     Invoke-RemoteGit commit -m conflict | Out-Null
     Invoke-RemoteGit tag $releaseTag | Out-Null
-    $report = "**待选择：通知**$([Environment]::NewLine)请选择通知的处理方式。"
+    Assert-Stopped { Invoke-Sync } '预填'
+    Send-TestReview '通知'
     Assert-Stopped { Invoke-Sync } 'Resolve.cmd'
-    Assert-Stopped { Invoke-Sync } 'Resolve.cmd'
-    if ($calls.opens -ne 2 -or $calls.reviews -ne 4 -or !(Read-Work ls-files -u) -or
+    if ($calls.opens -ne 2 -or !(Read-Work ls-files -u) -or
         !(Get-Content "$sync\codex.md" -Encoding UTF8 -Raw).Contains('local.txt')) { throw '未保留冲突或重复创建对话。' }
     Set-Content "$work\local.txt" 'resolved' -Encoding ascii
     Read-Work add local.txt | Out-Null
@@ -203,12 +212,13 @@ function Test-OfficialReview {
     Set-Content "$remote\local.txt" 'next' -Encoding ascii
     Invoke-RemoteGit commit -am next | Out-Null
     Invoke-RemoteGit tag $releaseTag | Out-Null
-    $report = '仅有代码冲突。'
+    Assert-Stopped { Invoke-Sync } '预填'
+    Send-TestReview '无重叠'
     Assert-Stopped { Invoke-Sync } 'Resolve.cmd'
     Set-Content "$work\local.txt" 'resolved again' -Encoding ascii
     Read-Work add local.txt | Out-Null
     Invoke-Sync
-    if ($calls.opens -ne 3 -or $calls.reviews -ne 5 -or (Test-Path $work)) { throw '代码冲突处理失败。' }
+    if ($calls.opens -ne 3 -or (Test-Path $work)) { throw '代码冲突处理失败。' }
 }
 
 Invoke-WithCargoLock {

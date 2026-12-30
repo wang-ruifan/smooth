@@ -14,6 +14,9 @@
 ## 同步官方正式版
 
 - 从「设置 → 关于」或 `Update.cmd` 调用 `custom/update.ps1`，只同步 `upstream`（`fursonek/smooth`）的正式 Release。保留原有备份、隔离合并、功能检查、测试、编译和启动回退流程。
+- 用户在 Codex 中说「同步 Smooth」时，按用户要求在已有的 smooth 项目自动新建比对对话并发送提示词。先执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\custom\update.ps1 -PrepareReview`。已包含目标或准备失败时直接报告结果。仅检查版本时使用 `-Check`。
+- 收到 `PROMPT` 时，通过 `mcp__codex_app__list_projects` 按主仓库绝对路径匹配已有本地项目，调用 `mcp__codex_app__create_thread`，target 使用该项目的 projectId 和 local 环境，prompt 使用 PROMPT 后的全文。收到 `THREAD` 时复用该对话。禁止启动 Codex CLI 或把隔离目录添加为桌面项目。
+- 核对新对话目录和 `out/sync/review.json` 登记结果。有冲突或功能重叠时用 `mcp__codex_app__navigate_to_codex_page` 打开该对话，等用户选择。若比对通过且无冲突，继续执行同一脚本的常规更新流程。比对失败保留现场并说明原因。
 - 处理 `out/sync/work` 中的官方更新时，先阅读 `out/sync/codex.md`。首轮只读比对官方增量和已登记功能，包括 Git 自动合并成功的改动。对每项重叠功能展示保留定制、使用官方、两者融合三种效果，等用户逐项选择。
 - 收到选择后，只在隔离工作树处理并暂存已解决的文件，按任务要求记录选择，保留合并状态。此场景不执行日常自动提交和推送，由更新脚本重试验证后完成。
 
