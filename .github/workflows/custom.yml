@@ -1,0 +1,73 @@
+name: Smooth custom
+on:
+  push:
+    branches: [custom]
+
+permissions: {}
+concurrency:
+  group: smooth-custom
+  queue: max
+
+jobs:
+  build:
+    if: github.repository == 'wang-ruifan/smooth' && !github.event.deleted
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 检查定制功能和更新流程
+        shell: powershell
+        run: |
+          . .\custom\update.ps1 -Custom
+          $work = $root
+          $base = $source = $env:GITHUB_SHA
+          Test-Features @()
+          & .\custom\test-update.ps1
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: 测试并编译 Windows x64 定制版
+        run: |
+          . .\custom\update.ps1 -Custom
+          Invoke-WithCargoLock {
+              cargo test -j 2 --workspace --locked -- --test-threads=2
+              if ($LASTEXITCODE) { throw '工作区测试失败' }
+              $env:SMOOTH_CUSTOM_COMMIT = $env:GITHUB_SHA
+              cargo build -j 2 --release --locked -p smooth-shell
+              if ($LASTEXITCODE) { throw '编译失败' }
+              $env:SMOOTH_HOME = Join-Path $env:RUNNER_TEMP 'Smooth'
+              Save-CustomRoot
+              $exe = 'target\release\smooth.exe'
+              $version = (Get-Content Cargo.toml | Select-String '^version = "(.+)"$').Matches.Groups[1].Value
+              if ((& $exe --version) -cne "Smooth $version" -or
+                  (& $exe --custom-commit) -cne $env:GITHUB_SHA -or
+                  (& $exe --custom-root) -ne $root) { throw '定制版信息不匹配' }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: smooth-x64
+          path: target/release/smooth.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: smooth-x64
+      - name: 发布提交对应的程序和校验文件
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="custom-$GITHUB_SHA"
+          if gh release view "$tag" >/dev/null 2>&1; then exit 0; fi
+          sha256sum smooth.exe > smooth.exe.sha256
+          gh release create "$tag" smooth.exe smooth.exe.sha256 \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Smooth custom ${GITHUB_SHA:0:12}" --notes "Windows x64 · $GITHUB_SHA"

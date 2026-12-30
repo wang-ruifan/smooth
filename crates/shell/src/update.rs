@@ -72,7 +72,7 @@ pub fn look_custom(link: &Link) {
 pub fn sync_custom(link: &Link, commit: String, trial: bool) {
     let link = link.clone();
     thread("custom-update", move || {
-        let done = custom::build_commit(&link, &commit).and_then(|b| replace(&exe(), &b, trial));
+        let done = custom::download_commit(&link, &commit).and_then(|b| replace(&exe(), &b, trial));
         link.send(Msg::Updated(done));
     });
 }

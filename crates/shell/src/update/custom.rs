@@ -1,10 +1,10 @@
-//! 从定制分支构建新版本，复用主工作区的更新脚本。
+//! 调用主工作区脚本下载定制版或合并官方更新。
 use crate::jobs::{Link, Msg};
 use smooth_core::release::{Release, Version, REPO};
 use smooth_platform::util::{self, sha256};
 use std::io::{BufRead, BufReader};
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -17,24 +17,34 @@ pub fn revision() -> Option<&'static str> {
     option_env!("SMOOTH_CUSTOM_COMMIT").filter(|id| valid_commit(id))
 }
 
-/// 固定源仓库路径，避免安装后从程序所在目录执行脚本。
-pub fn source_root() -> &'static Path {
+/// 读取下载时登记的本机仓库路径，避免使用云端编译目录。
+fn registered_root(file: &Path) -> Option<PathBuf> {
+    let root = PathBuf::from(std::fs::read_to_string(file).ok()?.trim_end());
+    (root.is_absolute() && root.join("custom/update.ps1").is_file()).then_some(root)
+}
+
+pub fn source_root() -> PathBuf {
     match option_env!("SMOOTH_CUSTOM_ROOT") {
-        Some(root) => Path::new(root),
-        None => Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap(),
+        Some(root) => root.into(),
+        None if revision().is_some() => registered_root(&crate::app::file("custom-root.txt")).unwrap_or_default(),
+        None => Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().into(),
     }
 }
 
-fn updater() -> Command {
+fn updater() -> Result<Command, &'static str> {
+    let root = source_root();
+    if !root.is_absolute() {
+        return Err("请在本机 custom 分支运行 custom\\update.ps1 -Custom。");
+    }
     let mut c = Command::new(util::system(r"WindowsPowerShell\v1.0\powershell.exe"));
-    c.current_dir(source_root())
+    c.current_dir(&root)
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(source_root().join("custom/update.ps1"))
+        .arg(root.join("custom/update.ps1"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW.0);
-    c
+    Ok(c)
 }
 
 /// 允许在编辑 custom 时检查更新，避开正在合并的正式版。
@@ -52,10 +62,10 @@ fn can_check_custom(root: &Path) -> bool {
 }
 
 pub fn remote_commit() -> Option<String> {
-    if !can_check_custom(source_root()) {
+    if !can_check_custom(&source_root()) {
         return None;
     }
-    let out = updater().args(["-Custom", "-Check"]).output().ok()?;
+    let out = updater().ok()?.args(["-Custom", "-Check"]).output().ok()?;
     let id = std::str::from_utf8(&out.stdout).ok()?.trim();
     (out.status.success() && valid_commit(id)).then(|| id.to_owned())
 }
@@ -66,7 +76,7 @@ pub fn should_sync(running: &str, remote: &str, failed: &str) -> bool {
 
 /// 在接口限流时读取官方正式版页面的跳转目标。
 pub fn latest() -> Option<Release> {
-    let out = updater().arg("-Check").output().ok()?;
+    let out = updater().ok()?.arg("-Check").output().ok()?;
     let tag = std::str::from_utf8(&out.stdout).ok()?.trim();
     let version = Version::parse(tag)?;
     if !out.status.success() || tag != format!("v{version}") {
@@ -83,12 +93,12 @@ pub struct Candidate {
 
 pub fn build(link: &Link, version: Version) -> Result<Candidate, String> {
     let pid = std::process::id().to_string();
-    run(link, updater().args(["-ExpectedTag", &format!("v{version}"), "-OwnerPid", &pid]), Some(version), None)
+    run(link, updater()?.args(["-ExpectedTag", &format!("v{version}"), "-OwnerPid", &pid]), Some(version), None)
 }
 
-pub fn build_commit(link: &Link, commit: &str) -> Result<Candidate, String> {
+pub fn download_commit(link: &Link, commit: &str) -> Result<Candidate, String> {
     let running = revision().ok_or("当前程序缺少定制提交号。")?;
-    run(link, updater().args(["-Custom", "-ExpectedCommit", commit, "-RunningCommit", running]), None, Some(commit))
+    run(link, updater()?.args(["-Custom", "-ExpectedCommit", commit, "-RunningCommit", running]), None, Some(commit))
 }
 
 fn candidate_id(line: &str, version: Option<Version>, commit: Option<&str>) -> Option<(Version, String)> {
@@ -151,6 +161,20 @@ mod tests {
     fn custom_updater_uses_the_primary_checkout() {
         assert!(source_root().join("custom/update.ps1").is_file());
         assert!(source_root().join("CUSTOM.md").is_file());
+    }
+
+    #[test]
+    fn cloud_build_uses_only_a_registered_local_checkout() {
+        let file = std::env::temp_dir().join(format!("smooth-root-{}.txt", std::process::id()));
+        for invalid in ["", ".", "custom", r"..\another"] {
+            std::fs::write(&file, invalid).unwrap();
+            assert!(registered_root(&file).is_none());
+        }
+        let root = source_root();
+        std::fs::write(&file, root.to_str().unwrap()).unwrap();
+        assert_eq!(registered_root(&file), Some(root));
+        std::fs::remove_file(&file).unwrap();
+        assert!(registered_root(&file).is_none());
     }
 
     #[test]

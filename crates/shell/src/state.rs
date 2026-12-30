@@ -523,6 +523,7 @@ pub enum Stage {
     Rest,
     Looking,
     Review(String),
+    Downloading(f32),
     Fetching(f32),
     /// In place; this copy is about to end.
     Ready,
@@ -534,7 +535,7 @@ impl Update {
         self.release.as_ref().filter(|r| r.version > Version::own())
     }
     pub fn busy(&self) -> bool {
-        matches!(self.stage, Stage::Review(_) | Stage::Fetching(_) | Stage::Ready)
+        matches!(self.stage, Stage::Review(_) | Stage::Downloading(_) | Stage::Fetching(_) | Stage::Ready)
     }
 }
 

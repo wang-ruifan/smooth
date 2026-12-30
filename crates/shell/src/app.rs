@@ -2046,7 +2046,7 @@ impl App {
             }
             Msg::Fetched(v) => {
                 if st.update.busy() {
-                    st.update.stage = Stage::Fetching(v);
+                    st.update.stage = if matches!(st.update.stage, Stage::Downloading(_)) { Stage::Downloading(v) } else { Stage::Fetching(v) };
                     self.dirty |= topic::UPDATE;
                 }
             }
@@ -3664,12 +3664,12 @@ impl App {
         if !self.st.cfg.general.updates || self.st.update.busy() || !crate::update::should_sync(running, &commit, &self.memory.failed_commit) {
             return;
         }
-        // 延后重试失败的构建，允许新提交立即更新。
+        // 延后重试失败的更新，允许新提交立即更新。
         if self.custom_attempt.as_ref().is_some_and(|(id, at)| id == &commit && at.elapsed() < Duration::from_secs(30 * 60)) {
             return;
         }
         self.custom_attempt = Some((commit.clone(), Instant::now()));
-        self.st.update.stage = Stage::Fetching(0.0);
+        self.st.update.stage = Stage::Downloading(0.0);
         self.dirty |= topic::UPDATE;
         crate::update::sync_custom(&self.link, commit, self.run.trial);
     }

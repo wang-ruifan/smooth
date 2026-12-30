@@ -88,6 +88,14 @@ function Assert-Origin([switch]$Push) {
     }
 }
 
+# 等待分支最新提交的预发布标签，避免构建中途触发安装。
+function Get-PublishedCommit([string[]]$Refs) {
+    $head = @($Refs -cmatch '^[0-9a-f]{40}\s+refs/heads/custom$')
+    if ($head.Count -ne 1) { throw '无法检查远端 custom。' }
+    $id = $head[0].Substring(0, 40)
+    if ($Refs -cmatch "^$id\s+refs/tags/custom-$id$") { return $id }
+}
+
 # 只允许个人分支从本地源码和运行中的版本向前更新。
 function Get-CustomTarget([string]$Base) {
     Assert-Origin
@@ -179,13 +187,48 @@ function Invoke-WithCargoLock([scriptblock]$Task) {
 }
 
 # 直接计算文件的 SHA-256，兼容应用启动的 Windows PowerShell。
-function Get-CandidateHash {
+function Get-CandidateHash([string]$Path = "$sync\candidate.exe") {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
-        $stream = [IO.File]::OpenRead("$sync\candidate.exe")
+        $stream = [IO.File]::OpenRead($Path)
         try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
         finally { $stream.Dispose() }
     } finally { $sha.Dispose() }
+}
+
+function Save-ReleaseAsset([string]$Url, [string]$Path) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $client = [Net.WebClient]::new()
+    try {
+        $client.Headers['User-Agent'] = 'Smooth-custom'
+        $client.DownloadFile($Url, $Path)
+    } finally { $client.Dispose() }
+}
+
+# 先核对下载文件的摘要，再允许运行候选程序。
+function Receive-CustomCandidate([string]$Commit) {
+    $url = "https://github.com/wang-ruifan/smooth/releases/download/custom-$Commit"
+    $next = "$sync\download.exe"
+    $manifest = "$next.sha256"
+    Show-Step 35 '下载 GitHub Actions 编译的定制版'
+    try {
+        Save-ReleaseAsset "$url/smooth.exe.sha256" $manifest
+        $line = [IO.File]::ReadAllText($manifest).TrimEnd()
+        if ($line -cnotmatch '^([a-f0-9]{64})  smooth\.exe$') { throw '定制版校验文件格式错误。' }
+        $digest = $Matches[1]
+        Save-ReleaseAsset "$url/smooth.exe" $next
+        Show-Step 75 '校验定制版'
+        if ((Get-CandidateHash $next) -cne $digest) { throw '定制版 SHA-256 校验失败。' }
+        Move-Item -LiteralPath $next -Destination "$sync\candidate.exe" -Force
+    } finally {
+        Remove-Item -LiteralPath $next,$manifest -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Save-CustomRoot {
+    $homeDir = if ($env:SMOOTH_HOME) { $env:SMOOTH_HOME } else { Join-Path $env:LOCALAPPDATA 'Smooth' }
+    [IO.Directory]::CreateDirectory($homeDir) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $homeDir 'custom-root.txt'), $root, [Text.UTF8Encoding]::new($false))
 }
 
 function Test-CandidateIdentity([string]$Version, [string]$Commit) {
@@ -324,7 +367,12 @@ function Invoke-Sync([string]$Resume) {
         } else {
             # 预先生成候选提交号，验证通过前保留隔离目录的合并状态。
             $result = if ($merge) { Read-Work commit-tree $tree -p $base -p $target -m "同步官方正式版 $tag" } else { $source }
-            Build-Candidate $result
+            if ($Custom -and !$Rebuild) {
+                Receive-CustomCandidate $result
+                Save-CustomRoot
+            } else {
+                Build-Candidate $result
+            }
             $sum = Get-CandidateHash
             if (!(Test-CandidateIdentity $version $result)) { throw '构建的版本号、提交或定制仓库路径不匹配。' }
         }
@@ -332,7 +380,7 @@ function Invoke-Sync([string]$Resume) {
             (Read-Work write-tree) -ne $tree -or (Read-Work diff --name-only) -or (Read-Work ls-files --others --exclude-standard)) {
             throw '构建期间隔离目录已变化，请检查后重试。'
         }
-        # 保留更新开始前和编译期间的本地编辑。
+        # 保留更新开始前和验证期间的本地编辑。
         $changed = Assert-Checkout $base -AllowChanges:$Custom
         $installOnly = $installOnly -or $changed
         if ($merge -and ((Read-Work rev-parse --verify MERGE_HEAD) -ne $target -or (Read-Work rev-parse "$($result)^{tree}") -ne $tree -or
@@ -399,9 +447,9 @@ try {
     }
     if ($Check) {
         if ($Custom) {
-            $ref = & git -C $root -c http.lowSpeedLimit=1 -c http.lowSpeedTime=20 ls-remote --exit-code --refs $personal[0] refs/heads/custom
-            if ($LASTEXITCODE -ne 0 -or $ref -cnotmatch '^([a-f0-9]{40})\s+refs/heads/custom$') { throw '无法检查远端 custom。' }
-            Write-Output $Matches[1]
+            $refs = & git -C $root -c http.lowSpeedLimit=1 -c http.lowSpeedTime=20 ls-remote --exit-code --refs $personal[0] refs/heads/custom 'refs/tags/custom-*'
+            if ($LASTEXITCODE -ne 0) { throw '无法检查远端 custom。' }
+            Get-PublishedCommit $refs
         } else { Write-Output (Get-ReleaseTag) }
         exit 0
     }

@@ -13,7 +13,7 @@ function Assert-Stopped([scriptblock]$Action, [string]$Reason) {
 function Get-ReleaseTag { return $releaseTag }
 function Get-FileHash { throw '当前环境没有 Get-FileHash。' }
 function Build-Candidate([string]$Commit) {
-    if ($duringBuild) { & $duringBuild }
+    if ($Custom -and !$Rebuild) { throw '定制版自动更新启动了本机编译。' }
     if ($failBuild) { throw '模拟构建失败' }
     if ((Read-Work write-tree) -ne (Read-Work rev-parse "$($Commit)^{tree}")) {
         throw '候选提交与构建内容不一致。'
@@ -21,8 +21,38 @@ function Build-Candidate([string]$Commit) {
     Set-Content -LiteralPath "$sync\candidate.exe" -Value $Commit -Encoding ascii
 }
 
+function Save-ReleaseAsset([string]$Url, [string]$Path) {
+    $asset = "https://github.com/wang-ruifan/smooth/releases/download/custom-$source/smooth.exe"
+    if ($failDownload) { throw '模拟下载失败' }
+    if ($Url -ceq "$asset.sha256") {
+        [IO.File]::WriteAllText($Path, $source)
+        $digest = Get-CandidateHash $Path
+        [IO.File]::WriteAllText($Path, "$digest  smooth.exe`n")
+    } elseif ($Url -ceq $asset) {
+        if ($duringDownload) { & $duringDownload }
+        [IO.File]::WriteAllText($Path, $source)
+        if ($corrupt) { [IO.File]::AppendAllText($Path, 'bad') }
+    } else { throw "下载地址错误 $Url" }
+}
+
 function Test-CandidateIdentity([string]$Version, [string]$Commit) {
     return (Get-Content -LiteralPath "$sync\candidate.exe") -ceq $Commit -and (Get-SourceVersion $Commit) -ceq $Version
+}
+
+function Test-CloudUpdate {
+    $head = "$ExpectedCommit`trefs/heads/custom"
+    $tag = "refs/tags/custom-$ExpectedCommit"
+    if ((Get-PublishedCommit @($head)) -or (Get-PublishedCommit @($head, "$RunningCommit`t$tag")) -or
+        (Get-PublishedCommit @($head, "$RunningCommit`trefs/tags/custom-$RunningCommit"))) { throw '发布前就触发了安装。' }
+    if ((Get-PublishedCommit @("$ExpectedCommit`t$tag", $head)) -cne $ExpectedCommit) { throw '没有识别已发布的提交。' }
+    Assert-Stopped { Get-PublishedCommit @("bad`trefs/heads/custom") } '无法检查'
+    $failDownload = $true
+    Assert-Stopped { Invoke-Sync } '模拟下载失败'
+    $failDownload = $false
+    $corrupt = $true
+    Assert-Stopped { Invoke-Sync } 'SHA-256 校验失败'
+    if ((Read-Git rev-parse HEAD) -ne $RunningCommit -or (Test-Path $work) -or
+        (Test-Path "$sync\candidate.exe") -or (Test-Path "$sync\download.exe*")) { throw '无效下载改变了本机版本或残留临时文件。' }
 }
 
 function Test-CandidateReuse {
@@ -35,12 +65,13 @@ function Test-CandidateReuse {
         (Get-VerifiedCandidate '1.0.1' $record.tree $ExpectedCommit) -or
         (Get-VerifiedCandidate '1.0.0' ('0' * 40) $ExpectedCommit)) { throw '提交、版本或源码不匹配时复用了程序。' }
     Assert-Stopped { $Rebuild = $true; Invoke-Sync } '模拟构建失败'
+    $failDownload = $true
     Set-Content -LiteralPath "$sync\candidate.json" -Value '{' -Encoding ascii
-    Assert-Stopped { Invoke-Sync } '模拟构建失败'
+    Assert-Stopped { Invoke-Sync } '模拟下载失败'
     $record | ConvertTo-Json | Set-Content -LiteralPath "$sync\candidate.json" -Encoding UTF8
     [IO.File]::WriteAllText("$sync\candidate.exe", 'abc', [Text.Encoding]::ASCII)
     if ((Get-CandidateHash) -cne 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') { throw '文件校验值错误。' }
-    Assert-Stopped { Invoke-Sync } '模拟构建失败'
+    Assert-Stopped { Invoke-Sync } '模拟下载失败'
 }
 
 # 模拟验证通过后合并中断，重试时必须沿用原提交号。
@@ -97,7 +128,7 @@ function Complete-TestReview([string]$Choices) {
     } finally { $env:CODEX_THREAD_ID = $saved }
 }
 
-# 验证编译中开始编辑、暂存后继续编辑和同名新文件都不影响安装。
+# 验证下载中开始编辑、暂存后继续编辑和同名新文件都不影响安装。
 function Test-IsolatedCustomUpdate {
     $original = $root
     $initial = $RunningCommit
@@ -109,12 +140,12 @@ function Test-IsolatedCustomUpdate {
     [IO.Directory]::CreateDirectory($sync) | Out-Null
     $log = Join-Path $sync 'update.log'
     Read-Git remote set-url origin $remote | Out-Null
-    $duringBuild = { Set-Content "$root\feature.txt" 'local' -Encoding ascii }
+    $duringDownload = { Set-Content "$root\feature.txt" 'local' -Encoding ascii }
     Invoke-Sync
     if ((Read-Git rev-parse HEAD) -ne $RunningCommit -or (Get-Content "$root\feature.txt") -cne 'local' -or
-        (Get-Content "$sync\candidate.exe") -ne $ExpectedCommit) { throw '编译中开始编辑时未隔离安装。' }
+        (Get-Content "$sync\candidate.exe") -ne $ExpectedCommit) { throw '下载中开始编辑时未隔离安装。' }
 
-    $duringBuild = $null
+    $duringDownload = $null
     Set-Content "$root\Cargo.toml" 'staged' -Encoding ascii
     Read-Git add Cargo.toml | Out-Null
     Set-Content "$root\Cargo.toml" 'editing' -Encoding ascii
@@ -176,11 +207,9 @@ function Test-CustomUpdate {
     Assert-Stopped { Invoke-Sync } '远端 custom 已变化'
     $ExpectedCommit = Invoke-RemoteGit rev-parse HEAD
     Test-IsolatedCustomUpdate
-    $failBuild = $true
-    Assert-Stopped { Invoke-Sync } '模拟构建失败'
-    if ((Read-Git rev-parse HEAD) -ne $RunningCommit -or (Test-Path $work)) { throw '构建失败后没有保留原分支或清理隔离目录。' }
-    $failBuild = $false
+    Test-CloudUpdate
     Invoke-Sync
+    if ([IO.File]::ReadAllText("$env:SMOOTH_HOME\custom-root.txt") -cne $root) { throw '未登记本机仓库路径。' }
     if ((Read-Git rev-parse HEAD) -ne $ExpectedCommit -or !(Test-Path "$root\feature.txt")) { throw '同版本提交未同步。' }
     Test-CandidateReuse
     Invoke-Sync
@@ -358,6 +387,8 @@ function Test-AutomaticReview([string]$Report) {
 Invoke-WithCargoLock {
     $parent = [IO.Directory]::CreateDirectory("$root\out").FullName
     $fixture = Join-Path $parent "update-test-$([guid]::NewGuid().ToString('N'))"
+    $savedHome = $env:SMOOTH_HOME
+    $env:SMOOTH_HOME = Join-Path $fixture 'Smooth'
     try { Test-CustomUpdate }
     catch {
         $trace = Join-Path $fixture 'local\out\sync\update.log'
@@ -366,6 +397,7 @@ Invoke-WithCargoLock {
         throw
     }
     finally {
+        $env:SMOOTH_HOME = $savedHome
         if (Test-Path -LiteralPath $fixture) {
             $resolved = (Resolve-Path -LiteralPath $fixture).Path
             if ($resolved -ne $fixture -or (Split-Path -Parent $resolved) -ne $parent) { throw '测试目录路径异常。' }
