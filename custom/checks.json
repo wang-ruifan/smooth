@@ -17,6 +17,7 @@
   { "feature": "任务栏网速", "file": "crates/shell/src/views/bar.rs", "contains": "network_curves_scale_recent_samples_independently" },
   { "feature": "任务栏网速", "file": "crates/shell/src/views/bar.rs", "contains": "upright_network_uses_two_readings_without_curves" },
   { "feature": "内存与 CPU 合并胶囊", "file": "crates/shell/src/views/bar.rs", "contains": "paired_load_matches_network_and_opens_each_row" },
+  { "feature": "内存与 CPU 合并胶囊", "file": "crates/shell/src/views/bar.rs", "contains": "paired_load_insets_icons_and_keeps_curve_end" },
   { "feature": "内存与 CPU 合并胶囊", "file": "crates/shell/src/views/bar.rs", "contains": "paired_load_keeps_absolute_history_and_independent_alerts" },
   { "feature": "内存与 CPU 合并胶囊", "file": "crates/shell/src/state.rs", "contains": "paired_load_respects_each_screen_and_single_meters" },
   { "feature": "网易云音乐桌面版", "file": "crates/core/src/netease.rs", "contains": "matches_current_title_artist_and_recording" },

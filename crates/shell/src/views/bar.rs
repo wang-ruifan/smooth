@@ -685,14 +685,17 @@ fn traffic_curves(st: &State) -> [[f32; METER_SAMPLES]; 2] {
 const TRAFFIC_GAP: f32 = 3.0;
 
 /// 固定曲线右端，把单位后的剩余空间留给曲线。
-fn network_columns(mut row: Rect, numbers: f32, reserve: f32, units: f32) -> [Rect; 4] {
-    let arrow = row.cut_left(10.0);
+fn meter_columns(mut row: Rect, numbers: f32, reserve: f32, units: f32, paired: bool) -> [Rect; 4] {
+    if paired {
+        row.cut_left(4.0);
+    }
+    let icon = row.cut_left(10.0);
     row.cut_left(1.0 + ((reserve - numbers) / 4.0).min(3.0));
     let value = row.cut_left(numbers);
     row.cut_left(2.0);
     let unit = row.cut_left(units).offset(0.0, 0.5);
     row.cut_left(TRAFFIC_GAP);
-    [arrow, value, unit, row.inset(0.0, 3.5)]
+    [icon, value, unit, row.inset(0.0, 3.5)]
 }
 
 /// 分别按内存和 CPU 的当前占用率应用警戒色。
@@ -757,7 +760,7 @@ fn meter_rows(f: &mut Flow, st: &State, paired: bool) {
         for (i, col) in colors.into_iter().enumerate() {
             let (v, unit) = parts[i];
             let row = r.center(r.w, 16.0).offset(0.0, if i == 0 { -8.0 } else { 8.0 });
-            let [icon, value, label, plot] = network_columns(row, numbers, reserve, units);
+            let [icon, value, label, plot] = meter_columns(row, numbers, reserve, units, paired);
             if paired {
                 ui.p.icon(LOAD_ICONS[i], icon, 11.0, col);
             } else {
@@ -2113,12 +2116,27 @@ mod tests {
     }
 
     #[test]
+    fn paired_load_insets_icons_and_keeps_curve_end() {
+        use super::*;
+        let row = rect(9.0, 4.0, 100.0, 16.0);
+        for numbers in [8.0, 15.0, 25.0] {
+            let network = meter_columns(row, numbers, 25.0, 10.0, false);
+            let paired = meter_columns(row, numbers, 25.0, 10.0, true);
+            assert_eq!(paired[0].x, 13.0);
+            for (a, b) in paired.iter().zip(network) {
+                assert_eq!(a.x, b.x + 4.0);
+            }
+            assert_eq!(paired[3].right(), row.right());
+        }
+    }
+
+    #[test]
     fn network_curves_extend_left_for_short_readings() {
         use super::*;
         let row = rect(9.0, 4.0, 100.0, 16.0);
         let mut previous = row.x;
         for (numbers, units) in [(8.0, 22.0), (15.0, 22.0), (25.0, 25.0)] {
-            let [arrow, value, unit, plot] = network_columns(row, numbers, 25.0, units);
+            let [arrow, value, unit, plot] = meter_columns(row, numbers, 25.0, units, false);
             assert_eq!(arrow.x, row.x);
             assert!(value.right() < unit.x);
             assert_eq!(plot.x - unit.right(), 3.0);
