@@ -18,15 +18,22 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: 检查定制功能和更新流程
+      - name: 检查定制功能和更新流程，同时准备 Rust
         shell: powershell
         run: |
           . .\custom\update.ps1 -Custom
           $work = $root
           $base = $source = $env:GITHUB_SHA
           Test-Features @()
-          & .\custom\test-update.ps1
-      - run: rustup update stable --no-self-update && rustup default stable
+          $rust = Start-Job {
+              rustup update stable --no-self-update 2>&1 | ForEach-Object { "$_" }
+              if ($LASTEXITCODE) { throw '更新 Rust 工具链失败' }
+          }
+          try {
+              & .\custom\test-update.ps1
+              Receive-Job -Job $rust -Wait -ErrorAction Stop
+          } finally { Remove-Job -Job $rust -Force }
+          rustup default stable
       - name: 缓存 Cargo 下载包和编译后的依赖
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # 固定 v2.9.3
         with:
@@ -39,10 +46,12 @@ jobs:
           . .\custom\update.ps1 -Custom
           Invoke-WithCargoLock {
               if (Test-Path -LiteralPath 'target\release\smooth.exe') { throw '依赖缓存中包含旧版 Smooth 程序' }
-              cargo test -j 2 --workspace --locked -- --test-threads=2
+              $cpus = [Environment]::ProcessorCount
+              Write-Host "使用 $cpus 个逻辑处理器编译和测试"
+              cargo test -j $cpus --workspace --locked -- "--test-threads=$cpus"
               if ($LASTEXITCODE) { throw '工作区测试失败' }
               $env:SMOOTH_CUSTOM_COMMIT = $env:GITHUB_SHA
-              cargo build -j 2 --release --locked -p smooth-shell
+              cargo build -j $cpus --release --locked -p smooth-shell
               if ($LASTEXITCODE) { throw '编译失败' }
           }
       - name: 用本机更新流程校验版本、提交和仓库路径

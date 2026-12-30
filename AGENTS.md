@@ -26,5 +26,6 @@
 - 整个项目同时只允许运行一个编译或测试任务。所有会话、子代理、工作树、构建配置和输出目录共用此限制。
 - 启动前检查本项目正在运行的任务。已有任务时等待结束，能复用结果就直接复用。禁止另开终端或更换 `CARGO_TARGET_DIR` 并行执行。
 - 在 Windows 上，启动任务前获取同一个命名互斥锁 `Local\Smooth-Cargo`，持有到任务退出后再释放。通过脚本触发编译或测试时，在最外层获取锁。
-- 将 Cargo 编译并发数限制为 2。执行 `cargo build`、`cargo check`、`cargo clippy` 和 `cargo test` 时使用 `-j 2`。
-- 将测试线程数也限制为 2。运行测试时使用 `cargo test -j 2 -- --test-threads=2`，已有更低限制时保留。
+- 本机将 Cargo 编译并发数限制为 2。执行 `cargo build`、`cargo check`、`cargo clippy` 和 `cargo test` 时使用 `-j 2`。
+- 本机将测试线程数也限制为 2。运行测试时使用 `cargo test -j 2 -- --test-threads=2`，已有更低限制时保留。
+- GitHub Actions 的 `custom` 工作流按运行器可用的逻辑处理器数量设置编译并发数和测试线程数。
