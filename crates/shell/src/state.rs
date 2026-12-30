@@ -764,6 +764,8 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub local_notes: HashMap<u32, LocalNote>,
     next_local_note: u32,
+    history: smooth_core::store::NoteHistory,
+    first_note_scan: bool,
     pub notes_denied: bool,
     /// The sender whose notifications are all listed.
     pub unfolded: Option<String>,
@@ -991,6 +993,8 @@ impl State {
             notes: vec![],
             local_notes: HashMap::new(),
             next_local_note: u32::MAX,
+            history: Default::default(),
+            first_note_scan: true,
             notes_denied: false,
             unfolded: None,
             toast: None,

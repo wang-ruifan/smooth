@@ -495,8 +495,8 @@ impl App {
                     self.set_field(None);
                 }
                 self.st.drafts.retain(|f, _| !matches!(f, Field::Reply(..)));
-                self.st.notes.clear();
-                self.st.local_notes.clear();
+                self.st.clear_notes();
+                self.notes_changed();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -1055,6 +1055,7 @@ impl App {
         }
     }
     fn dismiss(&mut self, id: u32) {
+        let before = self.st.notes.len();
         self.end_reply(id);
         self.st.drafts.retain(|f, _| !matches!(f,Field::Reply(i,_) if *i==id));
         // Windows may have filed the message of a tray icon under a number of its own.
@@ -1066,6 +1067,9 @@ impl App {
         }
         if id != 0 && self.st.forget_note(id) {
             self.to.notes(notify::Cmd::Remove(id));
+        }
+        if self.st.notes.len() != before {
+            self.notes_changed();
         }
         if let Some(Toast { to: To::Timer(_), .. }) = self.st.toast.take_if(|t| t.note.id == id) {
             audio::ring(false);

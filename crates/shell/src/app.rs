@@ -171,6 +171,7 @@ const CONFIG: &str = "config.toml";
 const TODOS: &str = "todos.json";
 const OWN: &str = "events.json";
 const STASH: &str = "stash.json";
+const NOTIFICATIONS: &str = "notifications.dat";
 const SCREEN: &str = "screen.json";
 const HABITS: &str = "habits.json";
 
@@ -193,6 +194,7 @@ pub struct Unsaved {
     pub todos: bool,
     pub own: bool,
     pub stash: bool,
+    pub notifications: bool,
     pub screen: bool,
     pub habits: bool,
 }
@@ -488,6 +490,7 @@ impl App {
         st.todos = store::load(&file(TODOS));
         st.own = store::load(&file(OWN));
         st.stash = store::load_with(&file(STASH), vault::unseal);
+        st.load_history(store::load_with(&file(NOTIFICATIONS), vault::unseal_private));
         st.stash.most = Some(st.cfg.feeds.remember);
         st.screen = store::load(&file(SCREEN));
         st.habits = store::load(&file(HABITS));
@@ -3175,6 +3178,11 @@ impl App {
 
     // Things that happen to the user.
 
+    pub fn notes_changed(&mut self) {
+        self.unsaved.notifications = true;
+        self.after(Tick::Save, 200);
+    }
+
     fn notes(&mut self, e: notify::Event) {
         if self.to.notes.is_none() {
             // Read before they were switched off.
@@ -3211,6 +3219,9 @@ impl App {
                     }
                 }
                 self.st.notes = v;
+                if self.st.cfg.home.notifications {
+                    self.notes_changed();
+                }
                 // Pictures of people go when their messages do.
                 let notes = &self.st.notes;
                 self.st.icons.borrow_mut().retain(|k, _| k.strip_prefix(FACE).is_none_or(|p| notes.iter().any(|n| n.face.as_ref().is_some_and(|f| f.path == p))));
@@ -3230,6 +3241,9 @@ impl App {
         }
         self.dirty |= topic::NOTES;
         let Some(n) = self.st.remember(n, LocalNote::DingTalk(popup)) else { return };
+        if self.st.cfg.home.notifications {
+            self.notes_changed();
+        }
         if self.st.mutes(&n) || self.quiet() || self.st.reply.is_some() || self.game || !self.visible {
             return;
         }
@@ -3506,6 +3520,7 @@ impl App {
                 if self.st.cfg.home.notifications {
                     self.dirty |= topic::NOTES;
                     let Some(saved) = self.st.remember(n, LocalNote::Balloon) else { return };
+                    self.notes_changed();
                     n = saved;
                 }
                 if !self.st.mutes(&n) {
@@ -3874,12 +3889,19 @@ impl App {
             jobs::CALENDARS.next();
             self.later(Tick::Calendars, 0);
         }
+        if was.home.notifications && !now.home.notifications {
+            self.st.pause_history();
+        }
         if now.reads_notifications() != self.to.notes.is_some() {
             self.to.notes(notify::Cmd::Stop);
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
             self.st.notes.clear();
             self.st.local_notes.clear();
             self.st.notes_denied = false;
+        }
+        if !was.home.notifications && now.home.notifications {
+            self.st.resume_history();
+            self.notes_changed();
         }
         self.banners();
         if was.bar.badges != now.bar.badges {
@@ -3977,7 +3999,7 @@ impl App {
         let (st, to) = (&self.st, &self.writer);
         let mut ok = true;
         if u.config {
-            ok &= st.cfg.text().and_then(|t| to.write(file(CONFIG), t.into_bytes(), |b| b)).is_ok();
+            ok &= st.cfg.text().and_then(|t| to.write(file(CONFIG), t.into_bytes(), Ok)).is_ok();
         }
         if u.todos {
             ok &= to.save(file(TODOS), &st.todos).is_ok();
@@ -3986,7 +4008,10 @@ impl App {
             ok &= to.save(file(OWN), &st.own).is_ok();
         }
         if u.stash {
-            ok &= serde_json::to_vec(&st.stash).is_ok_and(|b| to.write(file(STASH), b, vault::seal).is_ok());
+            ok &= serde_json::to_vec(&st.stash).is_ok_and(|b| to.write(file(STASH), b, |b| Ok(vault::seal(b))).is_ok());
+        }
+        if u.notifications {
+            ok &= serde_json::to_vec(&st.note_history()).is_ok_and(|b| to.write(file(NOTIFICATIONS), b, vault::seal_private).is_ok());
         }
         if u.screen {
             ok &= to.save(file(SCREEN), &st.screen).is_ok();
@@ -4008,6 +4033,7 @@ impl App {
             Some(TODOS) => u.todos = true,
             Some(OWN) => u.own = true,
             Some(STASH) => u.stash = true,
+            Some(NOTIFICATIONS) => u.notifications = true,
             Some(SCREEN) => u.screen = true,
             Some(HABITS) => u.habits = true,
             _ => return,

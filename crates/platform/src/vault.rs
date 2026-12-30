@@ -20,6 +20,17 @@ pub fn unseal(b: Vec<u8>) -> Result<Vec<u8>> {
         None => Ok(b),
     }
 }
+
+/// 始终使用当前 Windows 账户加密通知，加密失败时交给写入器重试。
+pub fn seal_private(plain: Vec<u8>) -> Result<Vec<u8>> {
+    crypt(&plain, true).map(|s| [MARK, &s].concat()).ok_or_else(Error::last_os_error)
+}
+
+pub fn unseal_private(b: Vec<u8>) -> Result<Vec<u8>> {
+    let sealed = b.strip_prefix(MARK).ok_or(ErrorKind::InvalidData)?;
+    crypt(sealed, false).ok_or_else(|| ErrorKind::InvalidData.into())
+}
+
 fn crypt(b: &[u8], seal: bool) -> Option<Vec<u8>> {
     unsafe {
         let from = CRYPT_INTEGER_BLOB { cbData: b.len().try_into().ok()?, pbData: b.as_ptr() as _ };
