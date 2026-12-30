@@ -13,6 +13,7 @@ pub mod codex;
 pub mod copilot;
 mod counters;
 pub mod desks;
+pub mod dingtalk;
 pub mod downloads;
 pub mod drives;
 pub mod files;

@@ -27,6 +27,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod inbox;
+pub use inbox::LocalNote;
+
 /// Something that can be shown in a piece of glass.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
@@ -718,6 +721,8 @@ pub struct State {
     pub load_at: Option<i64>,
 
     pub notes: Vec<os::notify::Note>,
+    pub local_notes: HashMap<u32, LocalNote>,
+    next_local_note: u32,
     pub notes_denied: bool,
     /// The sender whose notifications are all listed.
     pub unfolded: Option<String>,
@@ -943,6 +948,8 @@ impl State {
             argus: None,
             load_at: None,
             notes: vec![],
+            local_notes: HashMap::new(),
+            next_local_note: u32::MAX,
             notes_denied: false,
             unfolded: None,
             toast: None,

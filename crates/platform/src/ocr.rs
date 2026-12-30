@@ -21,11 +21,15 @@ pub fn ready() -> bool {
 /// A line of text for each line in the picture; none if there are no words in it. Takes a while.
 pub fn read(path: &str) -> Result<Vec<String>> {
     let bytes = crate::vault::read(path)?;
+    let found = recognize(&bytes)?;
+    Ok(found.Lines()?.into_iter().filter_map(|l| l.Text().ok()).map(|t| t.to_string()).collect())
+}
+/// 识别内存图片，保留每行的位置。
+pub(crate) fn recognize(bytes: &[u8]) -> Result<windows::Media::Ocr::OcrResult> {
     let stream: IRandomAccessStream = unsafe {
-        let s = SHCreateMemStream(Some(&bytes)).ok_or(Error::from(E_OUTOFMEMORY))?;
+        let s = SHCreateMemStream(Some(bytes)).ok_or(Error::from(E_OUTOFMEMORY))?;
         CreateRandomAccessStreamOverStream(&s, BSOS_DEFAULT)?
     };
     let picture = BitmapDecoder::CreateAsync(&stream)?.join()?.GetSoftwareBitmapConvertedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Premultiplied)?.join()?;
-    let found = engine()?.RecognizeAsync(&picture)?.join()?;
-    Ok(found.Lines()?.into_iter().filter_map(|l| l.Text().ok()).map(|t| t.to_string()).collect())
+    engine()?.RecognizeAsync(&picture)?.join()
 }

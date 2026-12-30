@@ -832,6 +832,8 @@ pub enum Change {
     Taskbar,
     /// A banner of Windows was put away.
     Banner,
+    /// 核对钉钉聊天弹窗的内容。
+    DingTalk(crate::dingtalk::Popup),
     /// A window like the one Windows shows the volume in; which one.
     Bubble(isize),
 }
@@ -924,6 +926,12 @@ pub fn watch(post: Post<Change>) {
                     "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => {}
                     "Windows.UI.Core.CoreWindow" if NO_BANNERS.load(Relaxed) && is_banner(h) && !cloaked(h) => return banner(h, true),
                     ISLAND if is_bubble(h) => return tell(Change::Bubble(id(h))),
+                    class if NO_BANNERS.load(Relaxed) && class.starts_with("Qt") => {
+                        if let Some(popup) = crate::dingtalk::shown(h, class) {
+                            tell(Change::DingTalk(popup));
+                        }
+                        return;
+                    }
                     _ => return,
                 }
                 // Explorer may show it as often as we hide it. Whoever hears of it looks again a little later.

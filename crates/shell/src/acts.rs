@@ -448,11 +448,26 @@ impl App {
                 // After a while of focus: to the break that has begun, and to what came in the meantime.
                 let home = self.st.toast.as_ref().is_some_and(|t| t.note.id == id && t.to == To::Timer(true));
                 let native = note.as_ref().is_some_and(|n| n.id != 0 && (n.tray.is_none() || matches!(n.click, Some(Click::Open(_) | Click::Tell(_) | Click::Codex { .. } | Click::Background(_)))));
+                let local = self.st.local_notes.get(&id).copied();
+                let native = native && local.is_none();
                 if !native {
                     self.dismiss(id);
                 }
+                if let (Some(LocalNote::DingTalk(popup)), Some(n)) = (local, &note) {
+                    let link = self.link.clone();
+                    let sender = self.st.sender(n);
+                    let target = n.clone();
+                    self.close(false);
+                    util::thread("dingtalk-open", move || {
+                        if !popup.open(&target) {
+                            link.send(jobs::Msg::ShowDingTalk(sender));
+                        }
+                    });
+                    return;
+                }
                 match note {
                     _ if home => self.open(What::Home, Some(at.monitor), None),
+                    _ if matches!(local, Some(LocalNote::Saved(_))) => {}
                     Some(n) if native => self.hand_over(n),
                     Some(notify::Note { click: Some(Click::Open(l)), .. }) => self.act(Act::Url(l), at),
                     Some(n) if n.tray.as_ref().is_some_and(tray::balloon_clicked) => {
@@ -481,6 +496,7 @@ impl App {
                 }
                 self.st.drafts.retain(|f, _| !matches!(f, Field::Reply(..)));
                 self.st.notes.clear();
+                self.st.local_notes.clear();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -921,6 +937,12 @@ impl App {
         let id = n.id;
         self.st.sending.retain(|i| *i != id);
         self.dirty |= topic::NOTES;
+        if ok && !keep {
+            if let Some(saved) = self.st.saved_copy(&n) {
+                self.dismiss(saved);
+                return;
+            }
+        }
         if !self.st.notes.iter().any(|v| n.same_notification(v)) {
             return;
         }
@@ -938,8 +960,8 @@ impl App {
     }
     /// 先收起 Smooth 弹窗，保留 Windows 原通知直到点击送达。
     fn hand_over(&mut self, note: notify::Note) {
-        let known = self.st.notes.clone();
-        let to = self.to.notes.clone();
+        let known: Vec<_> = self.st.notes.iter().filter(|n| !self.st.local_notes.contains_key(&n.id)).cloned().collect();
+        let link = self.link.clone();
         let tools = self.st.cfg.tools.clone();
         self.st.toast.take_if(|t| t.note.id == note.id);
         self.dirty |= topic::NOTES;
@@ -951,9 +973,7 @@ impl App {
                 }
                 try_launch(&tools, url)
             });
-            if let Some(to) = to {
-                let _ = to.send(if result == notify::Activation::Delivered { notify::Cmd::Remove(note.id) } else { notify::Cmd::Look });
-            }
+            link.send(jobs::Msg::NoteResult(Box::new(note), result == notify::Activation::Delivered, false));
         });
     }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
@@ -1039,13 +1059,13 @@ impl App {
         self.st.drafts.retain(|f, _| !matches!(f,Field::Reply(i,_) if *i==id));
         // Windows may have filed the message of a tray icon under a number of its own.
         let shown = self.st.toast.as_ref().map(|t| &t.note).filter(|n| n.id == 0 && id == 0);
-        if let Some(filed) = shown.and_then(|c| self.st.notes.iter().find(|n| self.st.same_message(c, n))).map(|n| n.id) {
-            self.to.notes(notify::Cmd::Remove(filed));
-            self.st.notes.retain(|n| n.id != filed);
+        if let Some(filed) = shown.and_then(|c| self.st.notes.iter().find(|n| !self.st.local_notes.contains_key(&n.id) && self.st.same_message(c, n))).map(|n| n.id) {
+            if self.st.forget_note(filed) {
+                self.to.notes(notify::Cmd::Remove(filed));
+            }
         }
-        if id != 0 {
+        if id != 0 && self.st.forget_note(id) {
             self.to.notes(notify::Cmd::Remove(id));
-            self.st.notes.retain(|n| n.id != id);
         }
         if let Some(Toast { to: To::Timer(_), .. }) = self.st.toast.take_if(|t| t.note.id == id) {
             audio::ring(false);

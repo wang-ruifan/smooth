@@ -1794,6 +1794,16 @@ impl App {
             }
             Msg::Windows(wins::Change::Moved) => self.after(Tick::Look, 60),
             Msg::Windows(wins::Change::Banner) => self.to.notes(notify::Cmd::Look),
+            Msg::Windows(wins::Change::DingTalk(popup)) => {
+                let link = self.link.clone();
+                util::thread("dingtalk", move || {
+                    if let Some(n) = popup.read() {
+                        link.send(Msg::DingTalk(popup, Box::new(n)));
+                    }
+                });
+            }
+            Msg::DingTalk(popup, note) => self.dingtalk(popup, *note),
+            Msg::ShowDingTalk(app) => self.show(&app),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -3165,8 +3175,9 @@ impl App {
         }
         match e {
             notify::Event::Denied => self.st.notes_denied = true,
-            notify::Event::All(v, new) => {
+            notify::Event::All(mut v, mut new) => {
                 self.st.notes_denied = false;
+                self.st.merge_notes(&mut v, &mut new);
                 let same = |old: &notify::Note| v.iter().any(|new| old.same_notification(new));
                 if self.st.reply.as_ref().is_some_and(|t| !same(&t.note)) {
                     self.close(true);
@@ -3204,6 +3215,29 @@ impl App {
         }
         self.banners();
         self.dirty |= topic::NOTES;
+    }
+    /// 先收录聊天消息，确认能显示后再接管弹窗。
+    fn dingtalk(&mut self, popup: os::dingtalk::Popup, n: notify::Note) {
+        if !wins::NO_BANNERS.load(Relaxed) || self.to.notes.is_none() {
+            return;
+        }
+        self.dirty |= topic::NOTES;
+        let Some(n) = self.st.remember(n, LocalNote::DingTalk(popup)) else { return };
+        if self.st.mutes(&n) || self.quiet() || self.st.reply.is_some() || self.game || !self.visible {
+            return;
+        }
+        let on = self.teller();
+        let can_show = self.screens.iter().any(|s| {
+            on.is_none_or(|m| m == s.m.id)
+                && (self.st.cfg.alerts.over_full || !self.covered.contains(&s.m.id))
+                && (self.st.cfg.alerts.card != Corner::Off || self.st.islands_on(s.m.id).any(|i| i == Island::Pill))
+        });
+        if !can_show || !popup.take_over() {
+            return;
+        }
+        let until = Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64);
+        self.st.toast = Some(Toast { note: n, until, to: To::Sender });
+        self.st.told_on = on;
     }
     /// What we show needs no banner of Windows. While we may not read it, there is only the banner.
     fn banners(&self) {
@@ -3460,9 +3494,15 @@ impl App {
             tray::Event::Balloon { hwnd, title, body, icon } => {
                 // Its icon may be one from before we started, which nobody told us about.
                 let id = self.st.app_of(util::process_path(tray::window_pid(hwnd)).unwrap_or_default());
-                if !self.st.cfg.alerts.muted.contains(&id) {
-                    let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, click: None, source: None, tray: icon, controls: Default::default(), asks: false });
+                let app = self.st.app_name(&id);
+                let mut n = notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, click: None, source: None, tray: icon, controls: Default::default(), asks: false };
+                if self.st.cfg.home.notifications {
+                    self.dirty |= topic::NOTES;
+                    let Some(saved) = self.st.remember(n, LocalNote::Balloon) else { return };
+                    n = saved;
+                }
+                if !self.st.mutes(&n) {
+                    self.toast(n);
                 }
             }
         }
@@ -3811,6 +3851,7 @@ impl App {
             self.to.notes(notify::Cmd::Stop);
             self.to.notes = now.reads_notifications().then(|| notify::start(self.link.post(Msg::Notes)));
             self.st.notes.clear();
+            self.st.local_notes.clear();
             self.st.notes_denied = false;
         }
         self.banners();
