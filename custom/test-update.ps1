@@ -146,7 +146,7 @@ function Test-OfficialReview {
     Assert-Stopped { Invoke-Sync } '预填'
     Assert-Stopped { Invoke-Sync } '预填'
     $link = [Uri]::UnescapeDataString($calls.link)
-    if (!$link.StartsWith("codex://new?path=$root&prompt=") -or !$link.Contains('out/sync/codex.md') -or
+    if (!$link.StartsWith("codex://new?path=$root&prompt=") -or !$link.Contains('out/sync/codex.md') -or !$link.Contains('visualize:visualize') -or
         !$link.Contains((Read-DesktopReview).request)) { throw '未使用主项目路径和本轮提示词。' }
     Send-TestReview '任务栏网速、通知'
     $record = Read-DesktopReview
@@ -154,6 +154,7 @@ function Test-OfficialReview {
     Assert-Stopped { Invoke-Sync } '选择每项功能'
     $task = Get-Content "$sync\codex.md" -Raw -Encoding UTF8
     if ($calls.opens -ne 1 -or (Read-Git rev-parse HEAD) -ne $base -or (Read-Work ls-files -u) -or
+        !$task.Contains('viz-carousel') -or !$task.Contains('场景按钮') -or !$task.Contains('最终回复中嵌入交互预览') -or
         !$task.Contains('Codex 对话内用原生预览') -or !$task.Contains('A 保留定制、B 使用官方、C 两者融合')) {
         throw '功能比对、对话复用或预览提示词有误。'
     }
