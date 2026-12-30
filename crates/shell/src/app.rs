@@ -1832,7 +1832,7 @@ impl App {
                 st.memory.push_back(bar::part(s.mem_used, s.mem_total));
                 st.cpu.push_back(s.cpu);
                 st.traffic.push_back((s.down as f32, s.up as f32));
-                st.gpu.next(s.gpus.iter().map(|g| (g.id, g.load)), 60);
+                st.record_gpus(&s.gpus);
                 while st.memory.len() > bar::METER_SAMPLES {
                     st.memory.pop_front();
                 }

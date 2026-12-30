@@ -801,10 +801,11 @@ fn islands(l: &mut List) {
             // One that was chosen may only be asleep.
             l.warn = cfg.bar.gpu == GpuShows::Temperature && card.is_empty() && st.stats.gpus.first().is_some_and(|g| g.celsius.is_none());
             let sub = if l.warn { tr("This card does not tell its temperature") } else { "" };
+            let load = format!("{} + {}", tr("Load"), tr("Video memory"));
             l.pick(
                 tr("On the graphics card island"),
                 sub,
-                picks!(cfg.bar.gpu, bar.gpu; tr("Load") => GpuShows::Load, tr("Video memory") => GpuShows::Memory, tr("Temperature") => GpuShows::Temperature),
+                picks!(cfg.bar.gpu, bar.gpu; load.as_str() => GpuShows::Load, tr("Video memory") => GpuShows::Memory, tr("Temperature") => GpuShows::Temperature),
             );
         }
         if i == Island::Desktops && now.is_some() {

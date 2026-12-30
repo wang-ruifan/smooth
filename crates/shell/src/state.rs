@@ -705,6 +705,8 @@ pub struct State {
     pub cpu: VecDeque<f32>,
     /// The load of the graphics card that is shown.
     pub gpu: smooth_core::gpu::Past,
+    /// 按显卡记录显存占用率。
+    pub vram: smooth_core::gpu::Past,
     pub traffic: VecDeque<(f32, f32)>,
     /// Those to choose from, as they were when somebody last wanted to.
     pub adapters: Vec<os::stats::Adapter>,
@@ -927,6 +929,7 @@ impl State {
             memory: Default::default(),
             cpu: Default::default(),
             gpu: Default::default(),
+            vram: Default::default(),
             traffic: Default::default(),
             adapters: vec![],
             top: vec![],
@@ -1289,6 +1292,12 @@ impl State {
         } else {
             &self.cfg.bar.card
         }
+    }
+    /// 同步记录每张显卡的负载和显存，跳过容量未知的显存。
+    pub fn record_gpus(&mut self, cards: &[os::stats::Gpu]) {
+        use crate::views::bar::{part, METER_SAMPLES};
+        self.gpu.next(cards.iter().map(|g| (g.id, g.load)), 60);
+        self.vram.next(cards.iter().filter(|g| g.total > 0).map(|g| (g.id, part(g.used, g.total))), METER_SAMPLES);
     }
     /// The names of the graphics cards. Two of the same model cannot be told apart.
     pub fn cards(&self) -> Vec<&str> {

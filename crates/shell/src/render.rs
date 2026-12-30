@@ -1225,8 +1225,11 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         gpus: vec![gpu(1, "Example Graphics 9000 XT", 0.34, 6 * GB + GB / 5, 24 * GB, Some(52.0)), gpu(2, "Example UHD Graphics", 0.03, GB / 2, 16 * GB, None)],
     };
     st.adapters = [("1", "Ethernet"), ("2", "VPN"), ("3", "Wi-Fi")].map(|(id, name)| os::stats::Adapter { id: id.into(), name: name.into() }).into();
+    let mut cards = st.stats.gpus.clone();
     for i in 0..60 {
-        st.gpu.next([(1, 0.22 + 0.12 * (i as f32 * 0.21).sin()), (2, 0.03)].into_iter(), 60);
+        cards[0].load = 0.22 + 0.12 * (i as f32 * 0.21).sin();
+        cards[0].used = st.stats.gpus[0].used - (59 - i) * GB / 16;
+        st.record_gpus(&cards);
     }
     st.memory = (0..16).map(|i| 27.0 / 32.0 - (15 - i) as f32 * 0.009).collect();
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
