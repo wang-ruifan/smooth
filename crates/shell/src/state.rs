@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 mod inbox;
 mod playback;
+mod spectrum;
 pub use inbox::LocalNote;
 
 /// Something that can be shown in a piece of glass.
@@ -724,7 +725,7 @@ pub struct State {
     pub silent: Option<Instant>,
     pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
-    pub levels: [f32; os::audio::BANDS],
+    pub spectrum: spectrum::Spectrum,
     pub sound: os::audio::Sound,
     pub homepod: os::homepod::Snapshot,
     pub mixer: bool,
@@ -965,7 +966,7 @@ impl State {
             silent: None,
             players: vec![],
             cover: None,
-            levels: Default::default(),
+            spectrum: Default::default(),
             sound: Default::default(),
             homepod: Default::default(),
             mixer: false,

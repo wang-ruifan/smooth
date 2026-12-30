@@ -247,14 +247,14 @@ fn slider(ui: &mut Ui, r: Rect, v: f32, label: &str, slide: Slide) {
 
 fn music_offset(ui: &mut Ui, r: Rect, ms: i32) {
     let c = ui.c;
-    let title = t("进度与歌词", "Time & lyrics");
+    let title = t("进度、歌词和频谱", "Time, lyrics & spectrum");
     let value = if ms == 0 { t("自动", "Auto").into() } else { format!("{ms:+} ms") };
     let mut row = r.inset(4., 0.);
     let reset = row.cut_right(56.);
     let later = row.cut_right(58.);
     let amount = row.cut_right(78.);
     let earlier = row.cut_right(58.);
-    ui.text(title, row.inset(5., 0.), 13., 500, c.text);
+    ui.text(t("进度与歌词", "Time & lyrics"), row.inset(5., 0.), 13., 500, c.text);
     ui.center(&value, amount, 13., 600, if ms == 0 { c.dim } else { tint(c) });
     for (area, label, target) in [(earlier, t("提前", "Earlier"), ms - 20), (later, t("延后", "Later"), ms + 20), (reset, t("重置", "Reset"), 0)] {
         if target == ms || target.abs() > Settings::MAX_MUSIC_OFFSET {

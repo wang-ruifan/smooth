@@ -15,6 +15,7 @@ pub struct Playback {
     pub seconds: f64,
     pub playing: bool,
     pub change: Option<Instant>,
+    pub(super) delay: Duration,
 }
 
 impl Playback {
@@ -46,8 +47,11 @@ impl State {
     }
 
     pub fn set_track(&mut self, next: Option<Track>) {
-        let same = self.track.as_ref().zip(next.as_ref()).filter(|(a, b)| self.homepod.streaming() && a.app == b.app && a.title == b.title && a.artist == b.artist && a.at <= b.at);
-        if let Some((old, new)) = same {
+        let same = self.track.as_ref().zip(next.as_ref()).filter(|(a, b)| a.app == b.app && a.title == b.title && a.artist == b.artist && a.at <= b.at);
+        if same.is_none() {
+            self.spectrum.reset(next.as_ref().map_or_else(Instant::now, |t| t.at));
+        }
+        if let Some((old, new)) = same.filter(|_| self.homepod.streaming()) {
             while self.buffered.front().is_some_and(|b| new.at.duration_since(b.until) >= Duration::from_secs(10)) {
                 self.buffered.pop_front();
             }
@@ -63,6 +67,7 @@ impl State {
     pub fn seek_track(&mut self, to: f64, at: Instant) {
         let Some(t) = &mut self.track else { return };
         (t.position, t.at) = (to, at);
+        self.spectrum.reset(at);
         self.buffered.clear();
         if self.homepod.streaming() {
             self.buffered.push_back(Before { until: at, position: to, playing: false });
@@ -84,9 +89,9 @@ impl State {
             (t.position + elapsed, t.playing, None)
         };
         if t.duration > 0.0 && seconds >= t.duration {
-            return Playback { seconds: t.duration, playing: false, change };
+            return Playback { seconds: t.duration, playing: false, change, delay };
         }
-        Playback { seconds, playing, change }
+        Playback { seconds, playing, change, delay }
     }
 }
 
@@ -113,6 +118,80 @@ mod tests {
 
     fn close(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    }
+
+    fn sync_spectrum(st: &mut State, now: Instant) {
+        let clock = at(st, now);
+        st.spectrum.sync(Some(&clock), now);
+    }
+
+    #[test]
+    fn spectrum_shares_music_scene_and_retimes_pending_frames_on_adjustment() {
+        let mut st = music();
+        let start = st.track.as_ref().unwrap().at;
+        let ms = |n| start + Duration::from_millis(n);
+        sync_spectrum(&mut st, start);
+        let beat = [0.8, 0.6, 0.4, 0.2, 0.1];
+        st.spectrum.push(start, beat);
+        assert_eq!(st.spectrum.poll(ms(531)), (None, Some(ms(532))));
+        st.homepod.preview(&smooth_platform::homepod::Cmd::MusicOffset(20));
+        sync_spectrum(&mut st, ms(531));
+        assert_eq!(st.spectrum.poll(ms(532)), (None, Some(ms(552))));
+        assert_eq!(st.spectrum.poll(ms(552)), (Some(beat), None));
+        st.spectrum.push(ms(600), beat);
+        st.homepod.cfg.scene = Scene::Game;
+        st.homepod.cfg.music_offset_ms = -20;
+        sync_spectrum(&mut st, ms(650));
+        assert_eq!(st.spectrum.poll(ms(716)), (None, Some(ms(717))));
+        assert_eq!(st.spectrum.poll(ms(717)), (Some(beat), None));
+    }
+
+    #[test]
+    fn spectrum_returns_to_live_on_local_route_or_computer_without_replaying_old_frames() {
+        for local_app in [false, true] {
+            let mut st = music();
+            let start = st.track.as_ref().unwrap().at;
+            sync_spectrum(&mut st, start);
+            st.spectrum.push(start, [0.7; 5]);
+            if local_app {
+                st.homepod.cfg.apps.insert("cloudmusic.exe".into(), Route::Computer);
+            } else {
+                st.homepod.phase = Phase::Computer;
+            }
+            let now = start + Duration::from_millis(100);
+            sync_spectrum(&mut st, now);
+            st.spectrum.push(start, [0.8; 5]);
+            assert_eq!(st.spectrum.poll(now), (None, None));
+            st.spectrum.push(now, [0.2; 5]);
+            assert_eq!(st.spectrum.poll(now), (Some([0.2; 5]), None));
+            assert_eq!(st.spectrum.poll(now + Duration::from_secs(1)), (None, None));
+        }
+    }
+
+    #[test]
+    fn spectrum_drains_on_pause_and_drops_old_beats_on_seek_or_song_change() {
+        let mut st = music();
+        let t = st.track.clone().unwrap();
+        let ms = |n| t.at + Duration::from_millis(n);
+        sync_spectrum(&mut st, ms(0));
+        st.spectrum.push(ms(80), [0.7; 5]);
+        st.set_track(Some(Track { at: ms(100), position: 0.1, playing: false, ..t.clone() }));
+        sync_spectrum(&mut st, ms(100));
+        assert_eq!(st.spectrum.poll(ms(612)), (Some([0.7; 5]), None));
+        sync_spectrum(&mut st, ms(632));
+        assert_eq!(st.spectrum.poll(ms(632)), (Some([0.; 5]), None));
+        st.set_track(Some(Track { at: ms(700), position: 0.1, ..t.clone() }));
+        sync_spectrum(&mut st, ms(700));
+        st.spectrum.push(ms(700), [0.5; 5]);
+        assert_eq!(st.spectrum.poll(ms(900)), (None, Some(ms(1232))));
+        sync_spectrum(&mut st, ms(1232));
+        assert_eq!(st.spectrum.poll(ms(1232)), (Some([0.5; 5]), None));
+        st.spectrum.push(ms(1300), [0.9; 5]);
+        st.seek_track(60., ms(1310));
+        assert_eq!(st.spectrum.poll(ms(1310)), (Some([0.; 5]), None));
+        st.spectrum.push(ms(1400), [0.6; 5]);
+        st.set_track(Some(Track { at: ms(1410), title: "Next".into(), ..t.clone() }));
+        assert_eq!(st.spectrum.poll(ms(2000)), (None, None));
     }
 
     #[test]

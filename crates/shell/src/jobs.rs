@@ -50,7 +50,7 @@ pub enum Msg {
     Players(Vec<os::media::Player>),
     /// Recordings of the song with that key; `None` if nobody answered.
     Songs(String, Option<Vec<Song>>),
-    Levels([f32; os::audio::BANDS]),
+    Levels(Instant, [f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     HomePod(os::homepod::Snapshot),
     /// A key has changed the brightness, or could do no more.

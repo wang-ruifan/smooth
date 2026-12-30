@@ -748,7 +748,14 @@ impl App {
             self.end_peek();
         }
         let now = Instant::now();
-        let mut next = None::<Instant>;
+        let (frame, mut next) = self.st.spectrum.poll(now);
+        if let Some(v) = frame {
+            let flat = v == [0.0; os::audio::BANDS];
+            let time = Duration::from_millis(if self.motion.reduced { 1 } else if flat && self.listening.is_none() { 250 } else { 60 });
+            for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
+                s.levels(&v, time);
+            }
+        }
         for s in &mut self.screens {
             if let Some(t) = s.tick(now) {
                 next = Some(next.map_or(t, |n| n.min(t)));
@@ -918,7 +925,7 @@ impl App {
         // The second hand: a running timer, or a song that is being looked at.
         let card = self.music_card();
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
-        if let Some(clock) = clock {
+        if let Some(clock) = &clock {
             if let Some(at) = clock.change {
                 self.at(Tick::Line, at);
             }
@@ -965,19 +972,15 @@ impl App {
         // Also during a game: a screen that it covers shows no wave, and the others are still looked at. While the keys of
         // the music are there, the wave is only away for a moment.
         let wave = self.st.keys.is_some() || self.screens.iter().any(|s| s.has_wave());
-        let dance = self.visible && playing && !self.motion.reduced && !self.st.saving() && wave;
-        let player = self.st.track.as_ref().filter(|_| dance).map(|t| t.app.clone());
+        let dance = self.visible && !self.motion.reduced && !self.st.saving() && wave;
+        self.st.spectrum.sync(clock.as_ref().filter(|_| dance), Instant::now());
+        let player = self.st.track.as_ref().filter(|_| dance && playing).map(|t| t.app.clone());
         if player != self.listening {
             self.listening = player.clone();
             if let Some(app) = player {
-                audio::listen(app, self.link.post(Msg::Levels));
+                audio::listen(app, self.link.post(|v| Msg::Levels(Instant::now(), v)));
             } else {
                 audio::stop_listening();
-                self.st.levels = [0.0; os::audio::BANDS];
-                let time = if self.motion.reduced { Duration::from_millis(1) } else { Duration::from_millis(250) };
-                for s in &self.screens {
-                    s.levels(&[0.0; 5], time);
-                }
             }
         }
     }
@@ -1703,14 +1706,10 @@ impl App {
                 }
                 self.lyrics();
             }
-            Msg::Levels(v) => {
+            Msg::Levels(at, v) => {
                 let playing = st.track.as_ref().is_some_and(|t| t.playing);
                 let Some(v) = active_levels(self.listening.is_some(), playing, v) else { return };
-                st.levels = v;
-                let flat = v == [0.0; os::audio::BANDS];
-                for s in self.screens.iter().filter(|s| flat || s.has_wave()) {
-                    s.levels(&v, Duration::from_millis(60));
-                }
+                st.spectrum.push(at, v);
             }
             Msg::HomePod(snapshot) => {
                 if self.to.homepod.is_some() {
