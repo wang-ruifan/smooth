@@ -2,6 +2,9 @@
 param(
     [switch]$Check,
     [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+$')][string]$ExpectedTag,
+    [switch]$Custom,
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedCommit,
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$RunningCommit,
     [switch]$Rebuild
 )
 
@@ -9,9 +12,10 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $root = Split-Path -Parent $PSScriptRoot
 $sync = Join-Path $root 'out\sync'
-$work = Join-Path $sync 'work'
+$work = if ($Custom) { Join-Path $sync 'custom-work' } else { Join-Path $sync 'work' }
 $log = Join-Path $sync 'update.log'
 $official = 'https://github.com/fursonek/smooth'
+$personal = @('https://github.com/wang-ruifan/smooth.git','git@github.com:wang-ruifan/smooth.git')
 $tagPattern = '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 $env:GIT_TERMINAL_PROMPT = '0'
 $env:GCM_INTERACTIVE = 'never'
@@ -73,12 +77,35 @@ function Assert-Checkout([string]$Commit) {
     }
 }
 
+function Assert-Origin([switch]$Push) {
+    $urls = @(if ($Push) { Read-Git remote get-url --push --all origin } else { Read-Git remote get-url --all origin })
+    if ($urls.Count -ne 1 -or $urls[0] -cnotin $personal) {
+        throw 'origin 需要指向 wang-ruifan/smooth 个人仓库。'
+    }
+}
+
+# 只允许个人分支从本地源码和运行中的版本向前更新。
+function Get-CustomTarget([string]$Base) {
+    Assert-Origin
+    Read-Git fetch --no-tags --no-recurse-submodules origin 'refs/heads/custom:refs/remotes/origin/custom' | Out-Null
+    $tip = Read-Git rev-parse --verify 'refs/remotes/origin/custom^{commit}'
+    if ($ExpectedCommit -and $tip -cne $ExpectedCommit) { throw '远端 custom 已变化，请重新检查更新。' }
+    if ((Read-Git merge-base $Base $tip) -cne $Base) { throw '本地 custom 有独立提交，请先同步分支。' }
+    if ($RunningCommit -and ($RunningCommit -ceq $tip -or (Read-Git merge-base $RunningCommit $tip) -cne $RunningCommit)) {
+        throw '远端 custom 没有可从当前程序快进的新提交。'
+    }
+    return $tip
+}
+
+function Get-SourceVersion([string]$Commit) {
+    $manifest = (Read-Git show "$($Commit):Cargo.toml") -join [Environment]::NewLine
+    if ($manifest -cnotmatch '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"') { throw '无法确认源码版本。' }
+    return $Matches[1]
+}
+
 function Publish-Custom([string]$Commit) {
     if ((& git -C $root config --local --bool smooth.autoPush) -ne 'true') { return }
-    $dest = @(Read-Git remote get-url --push --all origin)
-    if ($dest.Count -ne 1 -or $dest[0] -cnotin 'https://github.com/wang-ruifan/smooth.git','git@github.com:wang-ruifan/smooth.git') {
-        throw '个人仓库地址已变化，已停止推送。'
-    }
+    Assert-Origin -Push
     Show-Step 94 '备份已验证的 custom 提交到个人仓库'
     try {
         Read-Git push --no-follow-tags origin "$($Commit):refs/heads/custom" | Out-Null
@@ -125,8 +152,9 @@ function Invoke-WithCargoLock([scriptblock]$Task) {
     }
 }
 
-function Build-Candidate([string]$Version) {
+function Build-Candidate([string]$Version, [string]$Commit) {
     Enable-Toolchain
+    $env:SMOOTH_CUSTOM_COMMIT = $Commit
     Test-Features
     Push-Location -LiteralPath $work
     try {
@@ -137,8 +165,9 @@ function Build-Candidate([string]$Version) {
         Show-Step 65 '编译定制版'
         Invoke-Tool cargo build -j $jobs --release --locked --package smooth-shell | Out-Null
         $built = Join-Path $env:CARGO_TARGET_DIR 'release\smooth.exe'
-        if ((Invoke-Tool $built --version) -cne "Smooth $Version" -or (Invoke-Tool $built --custom-root) -ne $root) {
-            throw '构建的版本号或定制仓库路径不匹配。'
+        if ((Invoke-Tool $built --version) -cne "Smooth $Version" -or (Invoke-Tool $built --custom-root) -ne $root -or
+            (Invoke-Tool $built --custom-commit) -cne $Commit) {
+            throw '构建的版本号、提交或定制仓库路径不匹配。'
         }
         Copy-Item -LiteralPath $built -Destination "$sync\candidate.exe" -Force
     } finally { Pop-Location }
@@ -163,32 +192,43 @@ function Write-Case([string]$Message) {
 function Invoke-Sync {
     $base = Read-Git rev-parse HEAD
     Assert-Checkout $base
-    if ((Read-Git remote get-url upstream) -cne "$official.git") { throw 'upstream 需要指向 fursonek/smooth 官方仓库。' }
-    Show-Step 5 '检查 GitHub 最新正式版'
-    $tag = Get-ReleaseTag
-    if ($ExpectedTag -and $ExpectedTag -cne $tag) { throw '官方版本已变化，请重新检查更新。' }
-    Show-Step 12 "获取官方标签 $tag"
-    Read-Git fetch --no-tags --no-recurse-submodules upstream "refs/tags/$($tag):refs/tags/$tag" | Out-Null
-    $target = Read-Git rev-parse --verify "refs/tags/$($tag)^{commit}"
-    $merge = (Read-Git merge-base $base $target) -ne $target
-    $localVersion = [regex]::Match([IO.File]::ReadAllText("$root\Cargo.toml"), '(?m)^version = "([0-9.]+)"').Groups[1].Value
-    $version = $tag.Substring(1)
-    if ($merge -and [version]$version -lt [version]$localVersion) { throw "本地 $localVersion 比 $tag 新，已停止降级。" }
-    if (!$merge) {
-        if ($ExpectedTag -and $localVersion -ne $version) { throw "当前源码已包含 $tag，请重新检查版本。" }
-        $version = $localVersion
-        if (!$ExpectedTag -and !$Rebuild -and (Test-Path "$root\out\custom\smooth.exe") -and
-            (Test-Path "$sync\built.txt") -and (Get-Content "$sync\built.txt" -Raw).Trim() -eq $base) {
-            Publish-Custom $base
-            Show-Step 100 "已包含 $tag，当前定制版无需更新。"
-            return
+    $localVersion = Get-SourceVersion $base
+    $source = $base
+    $inApp = $ExpectedTag -or $ExpectedCommit
+    if ($Custom) {
+        if (Test-Path -LiteralPath "$sync\work") { throw '请先完成隔离目录中的正式版更新。' }
+        Show-Step 5 '获取个人仓库 custom 分支'
+        $source = Get-CustomTarget $base
+        $tag = "custom-$($source.Substring(0,12))"
+        $version = Get-SourceVersion $source
+        $merge = $false
+    } else {
+        if ((Read-Git remote get-url upstream) -cne "$official.git") { throw 'upstream 需要指向 fursonek/smooth 官方仓库。' }
+        Show-Step 5 '检查 GitHub 最新正式版'
+        $tag = Get-ReleaseTag
+        if ($ExpectedTag -and $ExpectedTag -cne $tag) { throw '官方版本已变化，请重新检查更新。' }
+        Show-Step 12 "获取官方标签 $tag"
+        Read-Git fetch --no-tags --no-recurse-submodules upstream "refs/tags/$($tag):refs/tags/$tag" | Out-Null
+        $target = Read-Git rev-parse --verify "refs/tags/$($tag)^{commit}"
+        $merge = (Read-Git merge-base $base $target) -ne $target
+        $version = $tag.Substring(1)
+        if (!$merge) {
+            if ($ExpectedTag -and $localVersion -ne $version) { throw "当前源码已包含 $tag，请重新检查版本。" }
+            $version = $localVersion
         }
+    }
+    if ([version]$version -lt [version]$localVersion) { throw "本地 $localVersion 比 $tag 新，已停止降级。" }
+    if (!$merge -and $source -eq $base -and !$inApp -and !$Rebuild -and (Test-Path "$root\out\custom\smooth.exe") -and
+        (Test-Path "$sync\built.txt") -and (Get-Content "$sync\built.txt" -Raw).Trim() -eq $base) {
+        if (!$Custom) { Publish-Custom $base }
+        Show-Step 100 "已包含 $tag，当前定制版无需更新。"
+        return
     }
     $backup = "backup/before-$tag-$($base.Substring(0,12))"
     if (!(Read-Git branch --list $backup)) { Read-Git branch $backup $base | Out-Null }
     Show-Step 20 "已备份到 $backup"
     if (!(Test-Path -LiteralPath $work)) {
-        Read-Git worktree add --detach $work $base | Out-Null
+        Read-Git worktree add --detach $work $source | Out-Null
         if ($merge) {
             try {
                 Read-Work -c rerere.enabled=false merge --no-ff --no-commit $target | Out-Null
@@ -198,8 +238,8 @@ function Invoke-Sync {
         }
     }
     if (!(Test-Path -LiteralPath "$work\.git") -or (Read-Work rev-parse --show-toplevel) -ne $work.Replace('\','/') -or
-        (Read-Work rev-parse HEAD) -ne $base -or (Read-Work branch --show-current)) {
-        throw '隔离目录有其他任务，请先检查 out\sync\work。'
+        (Read-Work rev-parse HEAD) -ne $source -or (Read-Work branch --show-current)) {
+        throw "隔离目录有其他任务，请先检查 $work。"
     }
     try {
         if ($merge -and (Read-Work rev-parse --verify MERGE_HEAD) -ne $target) { throw '待解决的合并目标已变化，请检查隔离目录。' }
@@ -208,31 +248,41 @@ function Invoke-Sync {
             throw '隔离目录中有未暂存的改动，请检查后逐项暂存。'
         }
         $tree = Read-Work write-tree
-        if (!$merge -and $tree -ne (Read-Git rev-parse "$($base)^{tree}")) { throw '隔离目录有额外修改，请先检查。' }
+        if (!$merge -and $tree -ne (Read-Git rev-parse "$($source)^{tree}")) { throw '隔离目录有额外修改，请先检查。' }
         Read-Work diff --cached --check | Out-Null
-        Build-Candidate $version
-        if ((Read-Work write-tree) -ne $tree -or (Read-Work diff --name-only) -or (Read-Work ls-files --others --exclude-standard)) {
+        # 预先生成候选提交号，验证通过前保留隔离目录的合并状态。
+        $result = if ($merge) { Read-Work commit-tree $tree -p $base -p $target -m "同步官方正式版 $tag" } else { $source }
+        Build-Candidate $version $result
+        if ((Read-Work rev-parse HEAD) -ne $source -or (Read-Work branch --show-current) -or
+            (Read-Work write-tree) -ne $tree -or (Read-Work diff --name-only) -or (Read-Work ls-files --others --exclude-standard)) {
             throw '构建期间隔离目录已变化，请检查后重试。'
         }
         Assert-Checkout $base
         if ($merge) {
             Show-Step 88 '验证完成，合并到 custom'
-            Read-Work commit -m "同步官方正式版 $tag" | Out-Null
-            if ((Read-Work rev-parse 'HEAD^{tree}') -ne $tree -or (Read-Work rev-parse 'HEAD^1') -ne $base -or (Read-Work rev-parse 'HEAD^2') -ne $target) {
+            if ((Read-Work rev-parse --verify MERGE_HEAD) -ne $target -or (Read-Work rev-parse "$($result)^{tree}") -ne $tree -or
+                (Read-Work rev-parse "$($result)^1") -ne $base -or (Read-Work rev-parse "$($result)^2") -ne $target) {
                 throw '合并提交与验证结果不一致。'
             }
-            $result = Read-Work rev-parse HEAD
+            Read-Work checkout --detach $result | Out-Null
+        }
+        if ($result -ne $base) {
             Assert-Checkout $base
             Read-Git merge --ff-only $result | Out-Null
-        } else { $result = $base }
+        }
     } catch {
-        Write-Case $_.Exception.Message
+        if (!$Custom) { Write-Case $_.Exception.Message }
         throw
+    } finally {
+        if ($Custom -and (Read-Work rev-parse HEAD) -eq $source -and !(Read-Work branch --show-current) -and
+            !(Read-Work status --porcelain --untracked-files=normal)) {
+            Read-Git worktree remove $work | Out-Null
+        }
     }
-    Read-Git worktree remove $work | Out-Null
+    if (!$Custom) { Read-Git worktree remove $work | Out-Null }
     Assert-Checkout $result
-    Publish-Custom $result
-    if (!$ExpectedTag) {
+    if (!$Custom) { Publish-Custom $result }
+    if (!$inApp) {
         $folder = "$root\out\custom"
         [IO.Directory]::CreateDirectory($folder) | Out-Null
         $exe = "$folder\smooth.exe"
@@ -245,13 +295,26 @@ function Invoke-Sync {
         Show-Step 100 "定制版已生成 $exe"
     } else {
         $sum = (Get-FileHash -LiteralPath "$sync\candidate.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+        Write-Host "CANDIDATE $version $result"
         Write-Host "READY $sum"
     }
 }
 
+if ($MyInvocation.InvocationName -eq '.') { return }
+
 $lock = $null
 try {
-    if ($Check) { Write-Output (Get-ReleaseTag); exit 0 }
+    if (($Custom -and $ExpectedTag) -or (!$Custom -and ($ExpectedCommit -or $RunningCommit)) -or ([bool]$ExpectedCommit -ne [bool]$RunningCommit)) {
+        throw '请分别指定正式版标签或定制版提交。'
+    }
+    if ($Check) {
+        if ($Custom) {
+            $ref = & git -C $root -c http.lowSpeedLimit=1 -c http.lowSpeedTime=20 ls-remote --exit-code --refs $personal[0] refs/heads/custom
+            if ($LASTEXITCODE -ne 0 -or $ref -cnotmatch '^([a-f0-9]{40})\s+refs/heads/custom$') { throw '无法检查远端 custom。' }
+            Write-Output $Matches[1]
+        } else { Write-Output (Get-ReleaseTag) }
+        exit 0
+    }
     [IO.Directory]::CreateDirectory($sync) | Out-Null
     try { $lock = [IO.File]::Open("$sync\update.lock", 'OpenOrCreate', 'ReadWrite', 'None') }
     catch { throw '无法锁定更新目录，请确认没有其他更新任务。' }

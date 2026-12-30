@@ -1,17 +1,19 @@
 # Smooth 定制版
 
-日常修改在 `custom` 分支完成。每完成一项功能，提交相关文件，并在这里登记验证方法。源码从 `8575e63` 起步，保留了当时已经合入的开发功能。后续只跟随 [官方正式版](https://github.com/fursonek/smooth/releases/latest)。
+日常修改在 `custom` 分支完成。每完成一项功能，提交相关文件，并在这里登记验证方法。源码从 `8575e63` 起步，保留了当时已经合入的开发功能。官方更新只跟随 [正式版](https://github.com/fursonek/smooth/releases/latest)，定制更新跟随 [个人仓库的 custom 分支](https://github.com/wang-ruifan/smooth/tree/custom)。
 
 ## 日常更新
 
-- 在定制版的「设置 → 关于」检查更新。出现新版后，查看更新内容，点击「同步定制版」。成功后程序自动重启，启动失败会恢复原程序。源码和程序分开管理。
+- 在「设置 → 关于」开启「检查新版本」。启动约 40 秒后首次检查个人仓库，之后每 5 分钟检查一次。推送到 `origin/custom` 的新提交会自动同步、验证、构建并重启，即使官方版本号没变或本地源码已经同步。关闭开关后停止自动检查和自动安装。
+- 每 6 小时检查一次官方正式版。出现新版后，查看更新内容，点击「同步定制版」。两种更新启动失败时都会恢复原程序，并跳过这次启动失败的提交。
+- 首次启用或换电脑时，在本机的 `custom` 分支运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\custom\update.ps1 -Custom -Rebuild`，启动生成的 `out\custom\smooth.exe`。保留本机源码和工具链。加 `-Custom -Check` 可单独查询远端提交号。
 - 也可双击仓库根目录的 `Update.cmd`。命令行入口生成 `out\custom\smooth.exe`，保留上一次的程序副本。已安装的版本用应用内更新。移动源码仓库后，在新位置运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\custom\update.ps1 -Rebuild` 并使用新程序。
 - 仅检查版本可运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\custom\update.ps1 -Check`。需要 Git、Rust MSVC、Visual Studio C++ 构建工具和 Windows SDK。脚本支持项目内的 `target\toolchain`。
 - 同步前先提交需要保留的代码。脚本遇到未提交文件、其他 Git 操作或并发更新会暂停。主目录里正在编辑的内容不会自动提交。
 
 ## 合并与恢复
 
-脚本核对官方版本和标签，建立 `backup/before-版本-提交` 本地备份，在 `out\sync\work` 单独合并。通过功能检查、工作区测试、正式构建和程序版本检查后，才让 `custom` 快进到验证过的提交。
+脚本建立 `backup/before-版本-提交` 本地备份。官方更新核对版本和标签，在 `out\sync\work` 单独合并。个人更新核对仓库地址和提交号，在 `out\sync\custom-work` 验证目标提交。通过功能检查、工作区测试、正式构建、版本和提交号检查后，才让 `custom` 快进到验证过的提交。分支分叉或本地有独立提交时，先手动同步分支。自动构建失败后，同一提交间隔 30 分钟重试，新提交在下一轮检查时处理。
 
 出现冲突时，在更新窗口点击「Codex」或双击 `Resolve.cmd` 启动本机 Codex CLI。也可在 Codex 桌面端打开隔离目录，指定 `out\sync\codex.md` 这份任务。AI 仅在你主动启动后参与。检查改动，逐个暂存已解决的文件，保留合并状态，重新点击同步。失败日志在 `out\sync\update.log`。
 
@@ -33,8 +35,9 @@
 | 开始菜单固定项 | 默认按 Windows 开始菜单顺序显示。调整任务栏后确认开始菜单保持不变，在 Smooth 开始菜单内调整顺序后重启确认保留。 |
 | Windows 通知横幅 | 使用默认配置打开「设置 → 通知」，确认「隐藏 Windows 的通知横幅」已开启。触发只有「关闭」按钮的 Codex 提问，确认只弹出 Smooth 提醒，Windows 通知中心保留记录。检查带其他操作的提醒、来电和闹钟仍有原生横幅。退出 Smooth 后再次触发提问，确认 Windows 正常弹出。关闭该选项后重启，确认仍为关闭状态。 |
 | Codex 通知跳转 | 让两个对话分别发出完成通知和提问，切到其他对话。点击 Smooth 弹窗、胶囊或通知列表中的对应通知，确认直接打开各自的对话。点关闭只移除该通知。点击时按通知类型和到达时间核对 Codex 本机发送记录，无法确定唯一对话时只打开 Codex。 |
-| 定制版更新 | 在「关于」看到 custom。更新按钮显示「同步定制版」，编译结果的 `--custom-root` 返回主仓库路径。 |
-| 更新保护 | 验证未提交修改时暂停、发生冲突时保留两边、测试或构建失败时主分支保持原样。 |
+| 定制版更新 | 在「关于」核对 custom 和短提交号。官方正式版更新仍需点击「同步定制版」，编译结果的 `--custom-root` 返回主仓库路径。 |
+| custom 自动更新 | 开启「检查新版本」，推送同版本新提交，确认自动同步、构建、重启，`--custom-commit` 与远端一致。保持源码最新并启动旧程序，确认仍会更新。关闭开关后确认新提交不会触发自动安装。 |
+| 更新保护 | 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\custom\test-update.ps1`，核对未提交修改、分叉、目标变化与构建失败时主分支保持原样，正式版合并可以重试。启动失败回退后，确认同一提交不会重复安装。 |
 
 新增功能时，在 `custom/checks.json` 登记必须保留的文件和代码片段，并补充对应的 Rust 行为测试。脚本读取合并前的清单检查候选代码。界面或系统交互仍需按清单手动核对。
 

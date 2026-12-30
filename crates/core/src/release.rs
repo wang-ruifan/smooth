@@ -124,6 +124,8 @@ pub struct Memory {
     pub told: String,
     /// One that did not start and was taken back.
     pub failed: String,
+    /// 跳过启动失败的提交，避免反复重启。
+    pub failed_commit: String,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -223,7 +225,9 @@ mod tests {
         // Back to an old one by hand.
         assert_eq!(m.begin(Version(0, 2, 0)), None);
         m.failed = "0.3.1".into();
+        m.failed_commit = "a".repeat(40);
         assert_eq!(m.begin(Version(0, 2, 0)), Some(News::Failed("0.3.1".into())));
         assert_eq!(m.begin(Version(0, 2, 0)), None);
+        assert_eq!(m.failed_commit, "a".repeat(40));
     }
 }

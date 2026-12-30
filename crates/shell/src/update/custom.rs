@@ -8,6 +8,15 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 
+fn valid_commit(id: &str) -> bool {
+    id.len() == 40 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// 读取构建时写入的提交号，避免把源码进度当作程序版本。
+pub fn revision() -> Option<&'static str> {
+    option_env!("SMOOTH_CUSTOM_COMMIT").filter(|id| valid_commit(id))
+}
+
 /// 固定源仓库路径，避免安装后从程序所在目录执行脚本。
 pub fn source_root() -> &'static Path {
     match option_env!("SMOOTH_CUSTOM_ROOT") {
@@ -28,6 +37,38 @@ fn updater() -> Command {
     c
 }
 
+/// 仅在干净的 custom 分支上自动执行更新脚本。
+fn clean_checkout() -> bool {
+    if source_root().join("out/sync/work").exists() {
+        return false;
+    }
+    let status = Command::new("git")
+        .current_dir(source_root())
+        .args(["--no-optional-locks", "status", "--porcelain", "--branch", "--untracked-files=normal"])
+        .stdin(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output();
+    status.is_ok_and(|out| {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut lines = text.lines();
+        let branch = lines.next().unwrap_or_default();
+        out.status.success() && (branch == "## custom" || branch.starts_with("## custom...")) && lines.next().is_none()
+    })
+}
+
+pub fn remote_commit() -> Option<String> {
+    if !clean_checkout() {
+        return None;
+    }
+    let out = updater().args(["-Custom", "-Check"]).output().ok()?;
+    let id = std::str::from_utf8(&out.stdout).ok()?.trim();
+    (out.status.success() && valid_commit(id)).then(|| id.to_owned())
+}
+
+pub fn should_sync(running: &str, remote: &str, failed: &str) -> bool {
+    valid_commit(running) && valid_commit(remote) && remote != running && remote != failed
+}
+
 /// 在接口限流时读取官方正式版页面的跳转目标。
 pub fn latest() -> Option<Release> {
     let out = updater().arg("-Check").output().ok()?;
@@ -39,15 +80,42 @@ pub fn latest() -> Option<Release> {
     Some(Release { version, page: format!("https://github.com/{REPO}/releases/tag/{tag}"), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new() })
 }
 
-pub fn build(link: &Link, version: Version) -> Result<Vec<u8>, String> {
-    let mut child = updater().args(["-ExpectedTag", &format!("v{version}")]).spawn().map_err(|e| format!("无法启动定制更新脚本。{e}"))?;
+pub struct Candidate {
+    pub bytes: Vec<u8>,
+    pub version: Version,
+    pub commit: String,
+}
+
+pub fn build(link: &Link, version: Version) -> Result<Candidate, String> {
+    run(link, updater().args(["-ExpectedTag", &format!("v{version}")]), Some(version), None)
+}
+
+pub fn build_commit(link: &Link, commit: &str) -> Result<Candidate, String> {
+    let running = revision().ok_or("当前程序缺少定制提交号。")?;
+    if !clean_checkout() {
+        return Err("请切回 custom 并提交当前改动。".into());
+    }
+    run(link, updater().args(["-Custom", "-ExpectedCommit", commit, "-RunningCommit", running]), None, Some(commit))
+}
+
+fn candidate_id(line: &str, version: Option<Version>, commit: Option<&str>) -> Option<(Version, String)> {
+    let (v, id) = line.split_once(' ')?;
+    let v = Version::parse(v)?;
+    (valid_commit(id) && v >= Version::own() && version.is_none_or(|expected| v == expected) && commit.is_none_or(|expected| id == expected)).then(|| (v, id.into()))
+}
+
+fn run(link: &Link, command: &mut Command, version: Option<Version>, commit: Option<&str>) -> Result<Candidate, String> {
+    let mut child = command.spawn().map_err(|e| format!("无法启动定制更新脚本。{e}"))?;
     let mut error = String::from("更新失败，请查看 out/sync/update.log");
     let mut digest = String::new();
+    let mut candidate = None;
     for line in BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok) {
         if let Some(p) = line.strip_prefix("PROGRESS ").and_then(|s| s.parse::<u8>().ok()) {
             link.send(Msg::Fetched(f32::from(p.min(99)) / 100.0));
         } else if let Some(e) = line.strip_prefix("ERROR ") {
             error = e.chars().take(150).collect();
+        } else if let Some(info) = line.strip_prefix("CANDIDATE ") {
+            candidate = candidate_id(info, version, commit);
         } else if let Some(sum) = line.strip_prefix("READY ") {
             digest = sum.into();
         }
@@ -55,11 +123,12 @@ pub fn build(link: &Link, version: Version) -> Result<Vec<u8>, String> {
     if !child.wait().is_ok_and(|s| s.success()) || digest.is_empty() {
         return Err(error);
     }
+    let (version, commit) = candidate.ok_or("构建的版本或提交与更新目标不匹配。")?;
     let bytes = std::fs::read(source_root().join("out/sync/candidate.exe")).map_err(|e| e.to_string())?;
     if sha256(&bytes) != digest {
         return Err("构建文件已变化，请重试".into());
     }
-    Ok(bytes)
+    Ok(Candidate { bytes, version, commit })
 }
 
 #[cfg(test)]
@@ -70,5 +139,29 @@ mod tests {
     fn custom_updater_uses_the_primary_checkout() {
         assert!(source_root().join("custom/update.ps1").is_file());
         assert!(source_root().join("CUSTOM.md").is_file());
+    }
+
+    #[test]
+    fn custom_follows_new_commits_and_skips_rolled_back_builds() {
+        let (a, b, c) = ("1".repeat(40), "2".repeat(40), "3".repeat(40));
+        assert!(should_sync(&a, &b, ""));
+        assert!(!should_sync(&b, &b, ""));
+        assert!(!should_sync(&a, &b, &b));
+        assert!(should_sync(&a, &c, &b));
+        for id in ["", "custom", &a[..12], &"z".repeat(40)] {
+            assert!(!should_sync(&a, id, ""));
+        }
+    }
+
+    #[test]
+    fn custom_accepts_the_same_version_only_for_the_requested_commit() {
+        let (a, b) = ("1".repeat(40), "2".repeat(40));
+        let own = Version::own();
+        let line = format!("{own} {a}");
+        assert_eq!(candidate_id(&line, None, Some(&a)), Some((own, a.clone())));
+        assert_eq!(candidate_id(&line, None, Some(&b)), None);
+        assert_eq!(candidate_id(&line, Some(Version(9, 9, 9)), None), None);
+        assert_eq!(candidate_id(&format!("0.0.0 {a}"), None, Some(&a)), None);
+        assert_eq!(candidate_id("1.2.3 bad", None, None), None);
     }
 }

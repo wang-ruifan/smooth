@@ -1,6 +1,6 @@
-//! 合并正式版源码并验证定制构建，启动失败时恢复旧程序。
+//! 同步正式版或个人分支并验证定制构建，启动失败时恢复旧程序。
 mod custom;
-pub use custom::source_root;
+pub use custom::{revision, should_sync, source_root};
 
 use crate::jobs::{Link, Msg};
 use crate::{guard, win};
@@ -59,26 +59,39 @@ pub fn look(link: &Link) {
     });
 }
 
-/// 只安装通过检查的本地构建。
-pub fn fetch(link: &Link, r: Release, trial: bool) {
+pub fn look_custom(link: &Link) {
     let link = link.clone();
-    thread("update", move || {
-        let done = custom::build(&link, r.version).and_then(|b| replace(&exe(), &b, &r, trial));
+    thread("custom-update", move || link.send(Msg::CustomHead(custom::remote_commit())));
+}
+
+pub fn sync_custom(link: &Link, commit: String, trial: bool) {
+    let link = link.clone();
+    thread("custom-update", move || {
+        let done = custom::build_commit(&link, &commit).and_then(|b| replace(&exe(), &b, trial));
         link.send(Msg::Updated(done));
     });
 }
 
-fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), String> {
+/// 只安装通过检查的本地构建。
+pub fn fetch(link: &Link, r: Release, trial: bool) {
+    let link = link.clone();
+    thread("update", move || {
+        let done = custom::build(&link, r.version).and_then(|b| replace(&exe(), &b, trial));
+        link.send(Msg::Updated(done));
+    });
+}
+
+fn replace(exe: &Path, candidate: &custom::Candidate, trial: bool) -> Result<(), String> {
     let (new, old) = (new(exe), old(exe));
     let write = || {
         use std::io::Write;
         let mut f = std::fs::File::create(&new)?;
-        f.write_all(bytes)?;
+        f.write_all(&candidate.bytes)?;
         f.sync_all()
     };
     // A folder that belongs to administrators, for example.
     write().map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
-    if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
+    if says(&new, "--version").as_deref() != Some(&format!("{} {}", smooth_core::APP, candidate.version)) || says(&new, "--custom-commit").as_ref() != Some(&candidate.commit) {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
@@ -87,7 +100,7 @@ fn replace(exe: &Path, bytes: &[u8], r: &Release, trial: bool) -> Result<(), Str
     let swapped = std::fs::rename(exe, &old).and_then(|_| std::fs::rename(&new, exe).inspect_err(|_| drop(std::fs::rename(&old, exe))));
     swapped.map_err(|e| format!("{} {e}", tr("Smooth cannot change its own file:")))?;
     let mut c = Command::new(&old);
-    c.args(["--handover", &std::process::id().to_string(), &r.version.to_string()]).args(trial.then_some("--try"));
+    c.args(["--handover", &std::process::id().to_string(), &candidate.version.to_string(), &candidate.commit]).args(trial.then_some("--try"));
     c.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn().map(drop).map_err(|e| {
         let _ = std::fs::rename(exe, &new);
         let _ = std::fs::rename(&old, exe);
@@ -101,9 +114,9 @@ fn make_room(old: &Path, time: Duration) {
         std::thread::sleep(Duration::from_millis(200));
     }
 }
-/// What a program answers to `--version`, if it does so within a moment.
-fn says(exe: &Path) -> Option<String> {
-    let mut p = Command::new(exe).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
+/// 限时读取候选程序的版本或提交号。
+fn says(exe: &Path, arg: &str) -> Option<String> {
+    let mut p = Command::new(exe).arg(arg).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW.0).spawn().ok()?;
     // Whoever looks for viruses wants to see a new program first, and may take a while.
     let end = wait(&mut p, Duration::from_secs(20));
     if end.is_none() {
@@ -128,7 +141,7 @@ fn wait(p: &mut Child, time: Duration) -> Option<bool> {
 
 /// The old program, started under its new name: wait for the running copy to end, start the new one,
 /// and take its place again if it ends badly or never gets anywhere.
-pub fn hand_over(pid: u32, version: &str, args: &[String]) {
+pub fn hand_over(pid: u32, version: &str, commit: &str, args: &[String]) {
     if !guard::ended(pid, Duration::from_secs(20)) {
         smooth_platform::wins::end(pid);
     }
@@ -156,6 +169,7 @@ pub fn hand_over(pid: u32, version: &str, args: &[String]) {
     if std::fs::rename(&exe, new(&exe)).and_then(|_| std::fs::rename(&me, &exe)).is_ok() {
         let mut m: Memory = store::load(&memory_file());
         m.failed = version.into();
+        m.failed_commit = commit.into();
         let _ = store::save(&memory_file(), &m);
     }
     let _ = start();
@@ -194,8 +208,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("smooth.exe");
         std::fs::write(&exe, "the old one").unwrap();
-        let r = Release { version: release::Version(9, 9, 9), notes: vec![], url: String::new(), api: String::new(), size: 0, sum: String::new(), page: String::new() };
-        assert!(replace(&exe, b"not a program", &r, false).is_err());
+        let candidate = custom::Candidate { bytes: b"not a program".to_vec(), version: release::Version(9, 9, 9), commit: "a".repeat(40) };
+        assert!(replace(&exe, &candidate, false).is_err());
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "the old one");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();

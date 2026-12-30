@@ -117,6 +117,7 @@ pub enum Tick {
     Reread,
     /// Is there a new version?
     Update,
+    CustomUpdate,
     /// What an update has left behind can go.
     Clean,
     Save,
@@ -151,6 +152,7 @@ const GIVE_BACK: u32 = 3;
 const CODE: Duration = Duration::from_secs(45);
 /// How often to look for a new version, in milliseconds.
 const LOOK: u64 = 6 * 60 * 60_000;
+const CUSTOM_LOOK: u64 = 5 * 60_000;
 
 const CONFIG: &str = "config.toml";
 const TODOS: &str = "todos.json";
@@ -390,6 +392,8 @@ pub struct App {
     devices: Devices,
     /// About updates, from one run to the next.
     memory: Memory,
+    checking_custom: bool,
+    custom_attempt: Option<(String, Instant)>,
     /// The pins the order of the apps was made for.
     pins_were: Vec<String>,
     quit: bool,
@@ -570,6 +574,8 @@ impl App {
             config_at,
             devices: Devices { watched: false, fresh: false, next: Instant::now() },
             memory: store::load(&crate::update::memory_file()),
+            checking_custom: false,
+            custom_attempt: None,
             pins_were: vec![],
             quit: false,
         };
@@ -1148,6 +1154,7 @@ impl App {
                     self.after(Tick::Update, LOOK);
                 }
             }
+            Tick::CustomUpdate => self.look_for_custom(),
             Tick::Clean if self.st.update.busy() => {}
             Tick::Clean => crate::update::clean(),
             Tick::Save => self.save(),
@@ -1918,6 +1925,12 @@ impl App {
                 }
             }
             Msg::Release(a) => self.newest(a),
+            Msg::CustomHead(head) => {
+                self.checking_custom = false;
+                if let Some(commit) = head {
+                    self.sync_custom(commit);
+                }
+            }
             Msg::Fetched(v) => {
                 if st.update.busy() {
                     st.update.stage = Stage::Fetching(v);
@@ -3298,6 +3311,7 @@ impl App {
         }
         // Whoever has just updated may ask at once what is new. Otherwise there is no hurry, and maybe no network yet.
         self.after(Tick::Update, if news == Some(News::Updated) { 1000 } else { 40_000 });
+        self.after(Tick::CustomUpdate, 40_000);
         // By then the old copy has seen that this one is well.
         self.after(Tick::Clean, 40_000);
         let own = own.to_string();
@@ -3320,12 +3334,40 @@ impl App {
             self.st.update.stage = Stage::Looking;
             self.dirty |= topic::UPDATE;
             crate::update::look(&self.link);
+            self.custom_attempt = None;
+            self.look_for_custom();
         }
         if self.st.cfg.general.updates {
             // The only start there is when this was switched on after the program had started.
             self.later(Tick::Update, LOOK);
         }
     }
+    fn look_for_custom(&mut self) {
+        if !self.st.cfg.general.updates || self.run.hands_off || crate::update::revision().is_none() {
+            return;
+        }
+        self.later(Tick::CustomUpdate, CUSTOM_LOOK);
+        if !self.checking_custom && !self.st.update.busy() {
+            self.checking_custom = true;
+            crate::update::look_custom(&self.link);
+        }
+    }
+
+    fn sync_custom(&mut self, commit: String) {
+        let Some(running) = crate::update::revision() else { return };
+        if !self.st.cfg.general.updates || self.st.update.busy() || !crate::update::should_sync(running, &commit, &self.memory.failed_commit) {
+            return;
+        }
+        // 延后重试失败的构建，允许新提交立即更新。
+        if self.custom_attempt.as_ref().is_some_and(|(id, at)| id == &commit && at.elapsed() < Duration::from_secs(30 * 60)) {
+            return;
+        }
+        self.custom_attempt = Some((commit.clone(), Instant::now()));
+        self.st.update.stage = Stage::Fetching(0.0);
+        self.dirty |= topic::UPDATE;
+        crate::update::sync_custom(&self.link, commit, self.run.trial);
+    }
+
     fn newest(&mut self, a: Answer) {
         let u = &mut self.st.update;
         if u.busy() {

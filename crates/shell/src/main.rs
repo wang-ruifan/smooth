@@ -48,7 +48,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version" | "--custom-root") {
+    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version" | "--custom-root" | "--custom-commit") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -70,7 +70,7 @@ fn main() {
         }
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
-        "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), &args[3.min(args.len())..]),
+        "--handover" => update::hand_over(arg(1).parse().unwrap_or(0), arg(2), arg(3), &args[4.min(args.len())..]),
         "--restore" => guard::give_back(),
         "--airplay" | "--homepod" | "--computer" => {
             let call = match first {
@@ -93,6 +93,7 @@ fn main() {
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--custom-root" => println!("{}", update::source_root().display()),
+        "--custom-commit" => println!("{}", update::revision().unwrap_or_default()),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {
             eprintln!("unknown option: {other}\n{HELP}");
