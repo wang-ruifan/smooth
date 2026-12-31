@@ -5,6 +5,8 @@ mod local;
 mod mix;
 mod model;
 mod playback;
+mod profiles;
+pub use profiles::Profile;
 mod transport;
 pub(crate) use local::{read_level, write_level};
 
@@ -87,6 +89,10 @@ impl Snapshot {
 
 #[derive(Clone, Debug)]
 pub enum Cmd {
+    Apply(String),
+    SaveProfile(String),
+    RenameProfile(String, String),
+    DeleteProfile(String),
     Computer,
     Select(Vec<String>),
     Volume(f32),
@@ -115,6 +121,7 @@ impl Settings {
                 ids.dedup();
                 if !ids.is_empty() {
                     self.selected = ids;
+                    self.bind_profiles();
                     self.resume = true;
                 }
             }
@@ -142,7 +149,10 @@ impl Settings {
                     self.apps.insert(key, route);
                 }
             }
-            Cmd::Refresh | Cmd::Stop => {}
+            Cmd::SaveProfile(name) => self.save_profile(name),
+            Cmd::RenameProfile(old, name) => self.rename_profile(&old, name),
+            Cmd::DeleteProfile(name) => self.delete_profile(&name),
+            Cmd::Apply(_) | Cmd::Refresh | Cmd::Stop => {}
         }
     }
 }
@@ -201,6 +211,9 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
     let mut retries = 0u32;
     let mut save = Some(Instant::now());
     let mut changed = true;
+    let mut revision = 0;
+    let mut probe: Option<(String, Receiver<Result<(), Failure>>)> = None;
+    let mut previous: Option<Settings> = None;
     loop {
         let mut publish = false;
         if discovery.as_mut().is_some_and(|d| d.poll(&mut state.cfg)) {
@@ -210,6 +223,9 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
         if let Some(active) = &mut session {
             if let Some(value) = active.status.try_iter().last().filter(|_| !active.cancelled()) {
                 stats = value;
+                if stats.settled == Some(revision) {
+                    previous = None;
+                }
                 publish = true;
                 if !state.streaming() {
                     state.phase = Phase::Playing;
@@ -223,6 +239,15 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
                 stats = Stats::default();
                 if !active.cancelled() {
                     let failure = result.err().unwrap_or(Failure::Closed);
+                    if let Some(old) = previous.take() {
+                        state.cfg.rollback(&old, failure);
+                        restart = state.cfg.resume.then(Instant::now);
+                        state.phase = if state.cfg.resume { Phase::Connecting } else { Phase::Computer };
+                        mode = transport::ConnectMode::Automatic;
+                        changed = true;
+                        session = None;
+                        continue;
+                    }
                     state.phase = Phase::Failed(failure);
                     if state.cfg.resume && matches!(failure, Failure::Offline | Failure::Network | Failure::Capture | Failure::Timing) {
                         retries = retries.saturating_add(1);
@@ -236,17 +261,25 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
         if session.is_none() && restart.is_some_and(|time| time <= Instant::now()) {
             restart = None;
             if state.cfg.resume {
-                match Session::start(state.cfg.clone(), std::mem::take(&mut mode)) {
+                match Session::start(state.cfg.clone(), std::mem::take(&mut mode), revision) {
                     Ok(s) => {
                         session = Some(s);
                         state.phase = Phase::Connecting;
                     }
-                    Err(f) => state.phase = Phase::Failed(f),
+                    Err(f) => {
+                        if let Some(old) = previous.take() {
+                            state.cfg.rollback(&old, f);
+                            restart = state.cfg.resume.then(Instant::now);
+                            state.phase = if state.cfg.resume { Phase::Connecting } else { Phase::Computer };
+                        } else {
+                            state.phase = Phase::Failed(f);
+                        }
+                    }
                 }
                 changed = true;
             }
         }
-        if save.is_some_and(|t| t.elapsed() >= Duration::from_millis(350)) {
+        if previous.is_none() && save.is_some_and(|t| t.elapsed() >= Duration::from_millis(350)) {
             save = None;
             if state.cfg.save().is_err() && session.is_none() {
                 state.phase = Phase::Failed(Failure::Settings);
@@ -267,26 +300,99 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
             }
             changed = false;
         }
-        let cmd = match rx.recv_timeout(Duration::from_millis(if session.is_some() { 80 } else { 250 })) {
-            Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Cmd::Refresh) => {
-                if let Some(d) = &mut discovery {
-                    d.refresh();
-                } else {
-                    discovery = Discovery::start();
-                }
+        let checked = probe.as_ref().and_then(|(_, rx)| match rx.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(Failure::Network)),
+            Err(mpsc::TryRecvError::Empty) => None,
+        });
+        let cmd = if let Some(result) = checked {
+            let (name, _) = probe.take().unwrap();
+            if let Err(f) = result {
+                state.cfg.retry_profile = Some((name, f));
+                changed = true;
                 continue;
             }
-            Ok(c) => c,
-            Err(RecvTimeoutError::Timeout) => continue,
+            Cmd::Apply(name)
+        } else {
+            match rx.recv_timeout(Duration::from_millis(if session.is_some() { 80 } else { 250 })) {
+                Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(Cmd::Refresh) => {
+                    if let Some(d) = &mut discovery {
+                        d.refresh();
+                    } else {
+                        discovery = Discovery::start();
+                    }
+                    continue;
+                }
+                Ok(c) => c,
+                Err(RecvTimeoutError::Timeout) => continue,
+            }
         };
+        let applying = matches!(cmd, Cmd::Apply(_));
         let display_only = matches!(cmd, Cmd::MusicOffset(_));
-        let select = matches!(cmd, Cmd::Select(_) | Cmd::Route(_, Route::Speakers(_) | Route::Selected | Route::Both));
-        let computer = matches!(cmd, Cmd::Computer);
+        let select = applying || matches!(cmd, Cmd::Select(_) | Cmd::Route(_, Route::Speakers(_) | Route::Selected | Route::Both));
+        let explicit_computer = matches!(cmd, Cmd::Computer);
         let before = state.cfg.clone();
-        state.change(cmd);
+        if let Cmd::Apply(name) = cmd {
+            probe = None;
+            let mut target = before.clone();
+            if let Err(f) = target.apply_profile(&name) {
+                state.cfg.retry_profile = Some((name, f));
+                changed = true;
+                continue;
+            }
+            if checked.is_none() && state.streaming() && target.resume {
+                let current = before.outputs();
+                let extra: Vec<_> = target.outputs().iter().filter(|id| !current.contains(id)).filter_map(|id| target.speaker(id).cloned()).collect();
+                if !extra.is_empty() {
+                    let (tx, rx) = mpsc::channel();
+                    probe = Some((name, rx));
+                    let _ = thread::Builder::new().name("HomePod probe".into()).spawn(move || {
+                        let _ = tx.send(transport::probe(extra));
+                    });
+                    continue;
+                }
+            }
+            state.cfg = target;
+            if state.streaming() && state.cfg.resume && !Profile::capture(String::new(), &before).modified(&state.cfg) {
+                changed = true;
+                save = Some(Instant::now());
+                continue;
+            }
+        } else {
+            if matches!(cmd, Cmd::Computer | Cmd::Select(_) | Cmd::Scene(_) | Cmd::Route(..) | Cmd::LocalDefault(_)) {
+                probe = None;
+                previous = None;
+                state.cfg.retry_profile = None;
+            }
+            if matches!(cmd, Cmd::DeleteProfile(_) | Cmd::RenameProfile(..) | Cmd::SaveProfile(_)) {
+                probe = None;
+                if let Some(old) = &mut previous {
+                    if !matches!(cmd, Cmd::SaveProfile(_)) {
+                        old.change(cmd.clone());
+                    }
+                }
+                state.change(cmd);
+                if let Some(old) = &mut previous {
+                    old.profiles.clone_from(&state.cfg.profiles);
+                }
+                save = Some(Instant::now());
+                changed = true;
+                continue;
+            }
+            state.change(cmd);
+        }
+        let computer = explicit_computer || (applying && !state.cfg.resume);
         if before == state.cfg && !computer && (!select || state.remote()) {
             continue;
+        }
+        if applying {
+            revision += 1;
+            if computer {
+                previous = None;
+            } else {
+                previous.get_or_insert_with(|| before.clone());
+            }
         }
         let reconnect = computer || (select && !state.remote()) || before.scene != state.cfg.scene || before.outputs() != state.cfg.outputs();
         save = Some(Instant::now());
@@ -295,7 +401,7 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
             continue;
         }
         if reconnect && (select || computer || state.remote() || restart.is_some()) {
-            mode = if select { transport::ConnectMode::Manual } else { transport::ConnectMode::Automatic };
+            mode = if select && !applying { transport::ConnectMode::Manual } else { transport::ConnectMode::Automatic };
             if let Some(s) = &session {
                 s.cancel();
             }
@@ -304,11 +410,11 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
             restart = state.cfg.resume.then(|| Instant::now() + Duration::from_millis(if session.is_some() { 350 } else { 0 }));
             state.phase = if restart.is_some() { Phase::Connecting } else { Phase::Computer };
         } else if let Some(s) = &session {
-            s.change(&state.cfg);
+            s.change(&state.cfg, revision);
         }
     }
     if save.is_some() {
-        let _ = state.cfg.save();
+        let _ = previous.as_ref().unwrap_or(&state.cfg).save();
     }
     drop(session);
 }

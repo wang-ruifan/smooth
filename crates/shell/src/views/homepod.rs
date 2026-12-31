@@ -67,6 +67,10 @@ fn issue(f: Failure) -> &'static str {
 pub fn title(page: &PodPage) -> String {
     match page {
         PodPage::Main => "AirPlay",
+        PodPage::Profiles => t("声音方案", "Sound profiles"),
+        PodPage::Manage(name) | PodPage::Delete(name) | PodPage::Overwrite(name) => return name.clone(),
+        PodPage::Name(Some(_)) => t("重命名", "Rename"),
+        PodPage::Name(None) => t("保存为新方案", "Save as new profile"),
         PodPage::Speakers => devices(),
         PodPage::Apps => apps(),
         PodPage::Pick(_) => t("播放到", "Play to"),
@@ -269,6 +273,112 @@ fn music_offset(ui: &mut Ui, r: Rect, ms: i32) {
     }
 }
 
+fn profiles(ui: &mut Ui, mut row: Rect) {
+    let cfg = &ui.st.homepod.cfg;
+    let more = cfg.profiles.len() > 3;
+    let add = t("保存为新方案", "Save as new profile");
+    if cfg.profiles.is_empty() {
+        ui.button(row, Some(g::ADD), add, Kind::Normal, open(PodPage::Name(None)));
+        return;
+    }
+    let button = row.cut_right(36.);
+    if more {
+        ui.button(button, None, "•••", Kind::Quiet, open(PodPage::Profiles)).tip = Some(title(&PodPage::Profiles));
+    } else {
+        ui.icon_button(button, g::ADD, add, open(PodPage::Name(None)));
+    }
+    row.cut_right(6.);
+    let start = cfg.profiles.iter().position(|p| Some(&p.name) == cfg.active_profile.as_ref()).unwrap_or(0).saturating_sub(2);
+    let visible = &cfg.profiles[start..(start + 3).min(cfg.profiles.len())];
+    let choices = visible
+        .iter()
+        .map(|p| {
+            let active = Some(&p.name) == cfg.active_profile.as_ref();
+            let dirty = active && p.modified(cfg);
+            let mut label = p.name.clone();
+            let width = row.w / visible.len() as f32 - 20.;
+            while ui.p.measure(&label, 12.5, 600) > width - 20. && label.chars().count() > 1 {
+                label.pop();
+            }
+            if label != p.name {
+                label.push('…');
+            }
+            if dirty {
+                label.push(' ');
+                label.push('•');
+            }
+            (label, active, cast(Cmd::Apply(p.name.clone())))
+        })
+        .collect::<Vec<_>>();
+    let first = ui.out.spots.len();
+    ui.segments(row, &choices);
+    for ((spot, p), (label, active, _)) in ui.out.spots[first..].iter_mut().zip(visible).zip(&choices) {
+        spot.alt = open(PodPage::Manage(p.name.clone()));
+        spot.label = p.name.clone();
+        if *active && p.modified(cfg) {
+            spot.detail = t("已修改", "Modified").into();
+            spot.tip = Some(format!("{} · {}", p.name, spot.detail));
+        } else if spot.label != *label {
+            spot.tip = Some(p.name.clone());
+        }
+    }
+}
+
+fn management(ui: &mut Ui, page: &PodPage, mut a: Rect) {
+    match page {
+        PodPage::Manage(name) => {
+            for (label, target) in [
+                (t("重命名", "Rename"), PodPage::Name(Some(name.clone()))),
+                (t("用当前配置覆盖", "Overwrite with current settings"), PodPage::Overwrite(name.clone())),
+                (t("另存为新方案", "Save current as new"), PodPage::Name(None)),
+                (t("删除方案", "Delete profile"), PodPage::Delete(name.clone())),
+            ] {
+                ui.button(a.cut_top(36.), None, label, Kind::Normal, open(target));
+                a.cut_top(7.);
+            }
+        }
+        PodPage::Name(old) => {
+            let text = ui.st.draft(Field::ProfileName).trim();
+            let valid = ui.st.homepod.cfg.valid_profile_name(text);
+            ui.field(a.cut_top(40.), Field::ProfileName, t("方案名称", "Profile name"), None, 14.);
+            let hint = a.cut_top(32.);
+            if !valid && !text.is_empty() && old.as_deref() != Some(text) {
+                ui.center(t("名称重复或超过 24 个字符", "Duplicate or over 24 characters"), hint, 12., 400, ui.c.warn);
+            }
+            ui.button(a.cut_top(36.), None, t("保存", "Save"), if valid { Kind::Primary } else { Kind::Normal }, if valid { Act::Submit(Field::ProfileName) } else { Act::None });
+        }
+        PodPage::Delete(name) | PodPage::Overwrite(name) => {
+            let (prompt, label, cmd) = if matches!(page, PodPage::Delete(_)) {
+                (t("删除后无法恢复", "Deletion cannot be undone"), tr("Delete"), Cmd::DeleteProfile(name.clone()))
+            } else {
+                (t("当前配置将替换已保存的配置", "Replace saved settings with current settings"), t("覆盖保存", "Overwrite"), Cmd::SaveProfile(name.clone()))
+            };
+            ui.center(prompt, a.cut_top(54.), 13., 500, ui.c.warn);
+            let buttons = a.cut_top(36.).columns(2, 8.);
+            ui.button(buttons[0], None, tr("Cancel"), Kind::Normal, open(PodPage::Manage(name.clone())));
+            ui.button(buttons[1], None, label, Kind::Primary, cast(cmd));
+        }
+        _ => {}
+    }
+}
+
+fn summary(st: &State) -> Vec<String> {
+    let cfg = &st.homepod.cfg;
+    if cfg.active_profile.is_none() || !st.homepod.remote() {
+        return vec![];
+    }
+    let mut keys = cfg.apps.keys().take(2).cloned().collect::<Vec<_>>();
+    for exe in ["cloudmusic.exe", "msedge.exe"] {
+        if keys.len() == 2 {
+            break;
+        }
+        if !keys.iter().any(|k| k.rsplit('\\').next().is_some_and(|n| n.trim_end_matches(".exe") == exe.trim_end_matches(".exe"))) {
+            keys.push(exe.into());
+        }
+    }
+    keys
+}
+
 fn main(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
     let state = &st.homepod;
@@ -278,6 +388,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(header.cut_right(34.).center(32., 32.), g::REFRESH, tr("Refresh"), cast(Cmd::Refresh));
     ui.center("AirPlay", header, 16., 600, c.text);
     a.cut_top(12.);
+    profiles(ui, a.cut_top(36.));
+    a.cut_top(10.);
     let mut rooms = cfg.rooms();
     if state.remote() && !rooms.iter().any(|r| selection(cfg, &r.members)) {
         rooms.insert(0, Room { members: cfg.selected.clone(), name: cfg.label(&cfg.selected), mini: false });
@@ -297,7 +409,12 @@ fn main(ui: &mut Ui, mut a: Rect) {
     for (room, r) in rooms.iter().zip(cells.into_iter().skip(1)) {
         tile(ui, r, Some(room));
     }
-    if let Phase::Failed(error) = state.phase {
+    if let Some((name, error)) = &cfg.retry_profile {
+        a.cut_top(4.);
+        let mut r = a.cut_top(28.);
+        ui.button(r.cut_right(65.), None, t("重试", "Retry"), Kind::Quiet, cast(Cmd::Apply(name.clone())));
+        ui.text(&format!("{} · {}", issue(*error), name), r.inset(7., 0.), 12.5, 500, c.warn);
+    } else if let Phase::Failed(error) = state.phase {
         a.cut_top(4.);
         let r = a.cut_top(28.);
         let retry = t("重试", "Retry");
@@ -318,6 +435,27 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.right(&bar::percent(level(st)), volume.cut_right(45.), 13., 600, c.text);
     slider(ui, volume.inset(8., 0.), level(st), tr("Volume"), Slide::Volume);
     a.cut_top(12.);
+    for exe in summary(st) {
+        let r = a.cut_top(28.).inset(8., 0.);
+        let label = match exe.rsplit('\\').next().unwrap_or_default().trim_end_matches(".exe") {
+            "cloudmusic" => t("网易云音乐", "NetEase Music").into(),
+            "msedge" => "Edge".into(),
+            _ => st.app_name(&exe),
+        };
+        let route = cfg.route(&exe);
+        let ids = cfg.destinations(&route);
+        let dest = if route == Route::Both {
+            route_name(cfg, route)
+        } else if ids.is_empty() {
+            computer().into()
+        } else {
+            cfg.label(ids)
+        };
+        let cells = r.columns(2, 8.);
+        ui.text(&label, cells[0], 13., 500, c.text);
+        ui.right(&dest, cells[1], 13., 500, c.dim);
+        ui.spot(r, &label, 9., open(PodPage::Pick(exe))).detail = dest;
+    }
     let mut scene = a.cut_top(38.);
     let moon = scene.cut_right(38.);
     scene.cut_right(9.);
@@ -392,13 +530,15 @@ fn rows_height(st: &State, page: &PodPage) -> f32 {
         PodPage::Apps => applications(st).len().max(1) as f32 * 52.,
         PodPage::Speakers => st.homepod.cfg.speakers.len().max(1) as f32 * 68.,
         PodPage::Pick(_) => options(&st.homepod.cfg).len() as f32 * 48.,
-        PodPage::Main => 0.,
+        PodPage::Profiles => (st.homepod.cfg.profiles.len() + 1) as f32 * 46.,
+        PodPage::Manage(_) => 172.,
+        _ => 0.,
     }
 }
 
 pub fn size(st: &State, ctx: Ctx, page: &PodPage) -> (f32, f32) {
     let h = match page {
-        PodPage::Main => 353. + if matches!(st.homepod.phase, Phase::Failed(_)) { 32. } else { 0. },
+        PodPage::Main => 399. + summary(st).len() as f32 * 28. + if st.homepod.cfg.retry_profile.is_some() || matches!(st.homepod.phase, Phase::Failed(_)) { 32. } else { 0. },
         _ => (82. + rows_height(st, page) + if *page == PodPage::Apps { 53. } else { 0. }).clamp(214., 490.),
     };
     (quick::W.min(ctx.w - 16.), h.min(ctx.h - 16.))
@@ -429,6 +569,9 @@ pub fn draw(ui: &mut Ui, page: &PodPage) {
         let local = st.homepod.cfg.local_default;
         ui.segments(line, &[(follow().into(), !local, cast(Cmd::LocalDefault(false))), (computer().into(), local, cast(Cmd::LocalDefault(true)))]);
         a.cut_top(13.);
+    }
+    if matches!(page, PodPage::Name(_) | PodPage::Manage(_) | PodPage::Delete(_) | PodPage::Overwrite(_)) {
+        return management(ui, page, a);
     }
     ui.out.body = Some((a, rows_height(st, page)));
 }
@@ -502,7 +645,17 @@ pub fn body(ui: &mut Ui, page: &PodPage) {
                 ui.spot(r, &name, 13., cast(Cmd::Route(key.clone(), route))).role = Role::Radio(selected);
             }
         }
-        PodPage::Main => {}
+        PodPage::Profiles => {
+            ui.button(a.cut_top(46.).inset(0., 4.), Some(g::ADD), t("保存为新方案", "Save as new profile"), Kind::Normal, open(PodPage::Name(None)));
+            for p in &cfg.profiles {
+                let mut row = a.cut_top(46.).inset(0., 4.);
+                let manage = open(PodPage::Manage(p.name.clone()));
+                ui.icon_button(row.cut_right(38.), g::EDIT, t("管理方案", "Manage profile"), manage.clone());
+                let kind = if cfg.active_profile.as_ref() == Some(&p.name) { Kind::Primary } else { Kind::Normal };
+                ui.button(row, None, &p.name, kind, cast(Cmd::Apply(p.name.clone()))).alt = manage;
+            }
+        }
+        _ => {}
     }
 }
 
@@ -538,17 +691,43 @@ mod tests {
     }
 
     #[test]
+    fn profile_controls_switch_manage_and_show_unsaved_changes() {
+        let easel = Easel::new();
+        let mut st = example();
+        let ctx = screen(720.);
+        st.homepod.cfg.active_profile = Some("办公".into());
+        st.homepod.cfg.retry_profile = Some(("观影".into(), Failure::Offline));
+        let bounds = size(&st, ctx, &PodPage::Main);
+        let out = easel.draw(&st, ctx, bounds, |ui| draw(ui, &PodPage::Main));
+        let office = out.spots.iter().find(|s| matches!(&s.act,Act::HomePod(Cmd::Apply(n)) if n=="办公")).unwrap();
+        assert!(matches!(&office.alt,Act::Open(What::HomePod(PodPage::Manage(n))) if n=="办公"));
+        assert!(!office.detail.is_empty());
+        assert_eq!(out.spots.iter().filter(|s| matches!(&s.act,Act::HomePod(Cmd::Apply(n)) if n=="观影")).count(), 2);
+        assert_eq!(out.spots.iter().filter(|s| matches!(&s.act, Act::Open(What::HomePod(PodPage::Pick(_))))).count(), 2);
+        assert!(out.spots.iter().all(|s| s.r.bottom() <= bounds.1));
+        for page in [PodPage::Manage("办公".into()), PodPage::Name(None), PodPage::Delete("办公".into()), PodPage::Overwrite("办公".into())] {
+            let bounds = size(&st, ctx, &page);
+            let out = easel.draw(&st, ctx, bounds, |ui| draw(ui, &page));
+            assert!(out.spots.len() >= 3);
+            assert!(out.spots.iter().all(|s| s.r.bottom() <= bounds.1));
+        }
+    }
+
+    #[test]
     fn airplay_music_offset_steps_and_resets_without_changing_the_output() {
         let easel = Easel::new();
         let mut st = example();
         let ctx = screen(720.);
         let controls = |st: &State| {
             let out = easel.draw(st, ctx, size(st, ctx, &PodPage::Main), |ui| draw(ui, &PodPage::Main));
-            out.spots.into_iter().filter_map(|s| {
-                let Act::HomePod(Cmd::MusicOffset(ms)) = s.act else { return None };
-                assert!(!s.label.is_empty() && !s.detail.is_empty() && s.tip.is_some());
-                Some(ms)
-            }).collect::<Vec<_>>()
+            out.spots
+                .into_iter()
+                .filter_map(|s| {
+                    let Act::HomePod(Cmd::MusicOffset(ms)) = s.act else { return None };
+                    assert!(!s.label.is_empty() && !s.detail.is_empty() && s.tip.is_some());
+                    Some(ms)
+                })
+                .collect::<Vec<_>>()
         };
         assert_eq!(controls(&st), [-20, 20]);
         st.homepod.preview(&Cmd::MusicOffset(40));

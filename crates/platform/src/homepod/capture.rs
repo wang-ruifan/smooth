@@ -315,10 +315,10 @@ impl Recorder {
         Ok(())
     }
 
-    fn run(mut self, mut cfg: Settings, stop: &AtomicBool, changes: mpsc::Receiver<Settings>) -> Result<()> {
+    fn run(mut self, mut cfg: Settings, stop: &AtomicBool, changes: mpsc::Receiver<(Settings, mpsc::Sender<()>)>) -> Result<()> {
         let mut check = Instant::now();
         while !stop.load(Relaxed) {
-            if let Some(next) = changes.try_iter().last() {
+            if let Some((next, ready)) = changes.try_iter().last() {
                 let shared = self.inputs.clone();
                 shared.lock().map_err(|_| Failure::Capture)?.clear();
                 if cfg.routed() && next.routed() {
@@ -329,6 +329,7 @@ impl Recorder {
                     self = Recorder::open(&next, shared)?;
                 }
                 cfg = next;
+                let _ = ready.send(());
                 check = Instant::now();
             }
             if check.elapsed() >= Duration::from_millis(if cfg.routed() { 250 } else { 750 }) {
@@ -349,7 +350,8 @@ impl Recorder {
 }
 
 pub(super) struct Capture {
-    changes: mpsc::Sender<Settings>,
+    changes: mpsc::Sender<(Settings, mpsc::Sender<()>)>,
+    pending: Option<mpsc::Receiver<()>>,
     pub inputs: Arc<Mutex<Inputs>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<Result<()>>>,
@@ -377,7 +379,7 @@ impl Capture {
             }
             result
         })?;
-        let mut capture = Self { inputs, stop, thread: Some(worker), changes };
+        let mut capture = Self { inputs, stop, thread: Some(worker), pending: None, changes };
         if ready.recv_timeout(Duration::from_secs(6)).is_err() {
             capture.stop.store(true, Relaxed);
             return Err(capture.join().err().unwrap_or(Failure::Capture));
@@ -385,8 +387,17 @@ impl Capture {
         Ok(capture)
     }
 
-    pub fn change(&self, cfg: Settings) -> Result<()> {
-        self.changes.send(cfg).map_err(|_| Failure::Capture)
+    pub fn change(&mut self, cfg: Settings) -> Result<()> {
+        let (tx, rx) = mpsc::channel();
+        self.pending = Some(rx);
+        self.changes.send((cfg, tx)).map_err(|_| Failure::Capture)
+    }
+
+    pub fn ready(&mut self) -> bool {
+        if self.pending.as_ref().is_some_and(|rx| rx.try_recv().is_ok()) {
+            self.pending = None;
+        }
+        self.pending.is_none()
     }
 
     fn join(&mut self) -> Result<()> {

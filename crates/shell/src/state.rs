@@ -70,6 +70,11 @@ pub enum What {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PodPage {
     Main,
+    Profiles,
+    Manage(String),
+    Name(Option<String>),
+    Delete(String),
+    Overwrite(String),
     Speakers,
     Apps,
     Pick(String),
@@ -181,6 +186,7 @@ pub enum Field {
     Reply(u32, usize),
     Search,
     FolderName,
+    ProfileName,
     Todo,
     Agenda,
     Timer,

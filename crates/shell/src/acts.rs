@@ -122,10 +122,19 @@ impl App {
         let done = chosen && brings_nothing(&a);
         match a {
             Act::None | Act::Slide(_) => {}
+            Act::Open(What::HomePod(PodPage::Name(old))) => {
+                self.st.drafts.insert(Field::ProfileName, TextBox::new(old.as_deref().unwrap_or_default()));
+                self.open(What::HomePod(PodPage::Name(old)), Some(at.monitor), None);
+                self.set_field(Some(Field::ProfileName));
+            }
             Act::HomePod(cmd) => {
+                use smooth_platform::homepod::Cmd;
+                let back = matches!(cmd, Cmd::DeleteProfile(_) | Cmd::SaveProfile(_) | Cmd::Apply(_)) && self.panel() != Some(&What::HomePod(PodPage::Main));
                 let picking = matches!(cmd, smooth_platform::homepod::Cmd::Route(..));
                 self.cast(cmd);
-                if picking {
+                if back {
+                    self.open(What::HomePod(PodPage::Main), Some(at.monitor), None);
+                } else if picking {
                     self.open(What::HomePod(PodPage::Apps), Some(at.monitor), None);
                 }
             }
@@ -1173,6 +1182,17 @@ impl App {
                 }
             }
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
+            Field::ProfileName => {
+                use smooth_platform::homepod::Cmd;
+                if !self.st.homepod.cfg.valid_profile_name(&text) { return; }
+                let Some(What::HomePod(PodPage::Name(old))) = self.panel() else { return };
+                let cmd = match old {
+                    Some(name) => Cmd::RenameProfile(name.clone(), text),
+                    None => Cmd::SaveProfile(text),
+                };
+                self.cast(cmd);
+                self.open(What::HomePod(PodPage::Main), None, None);
+            }
             Field::FolderName => self.set_field(None),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();

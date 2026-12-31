@@ -196,6 +196,16 @@ fn inspect(speaker: &Speaker, mode: ConnectMode) -> Result<ControlChannel> {
     Ok(channel)
 }
 
+pub(super) fn probe(speakers: Vec<Speaker>) -> Result<()> {
+    thread::scope(|scope| {
+        let tasks = speakers.iter().map(|s| scope.spawn(|| inspect(s, ConnectMode::Automatic).map(drop))).collect::<Vec<_>>();
+        for task in tasks {
+            task.join().map_err(|_| Failure::Setup)??;
+        }
+        Ok(())
+    })
+}
+
 fn db(volume: f32) -> f32 {
     if volume <= 0. {
         -144.
@@ -358,8 +368,12 @@ pub(super) struct Output {
 
 impl Output {
     pub fn update(&mut self, cfg: &Settings) -> Result<()> {
+        self.set_target(cfg, true)
+    }
+
+    pub fn set_target(&mut self, cfg: &Settings, allow_raise: bool) -> Result<()> {
         let value = if cfg.muted { 0. } else { cfg.speaker(&self.id).ok_or(Failure::Changed)?.volume };
-        if value != self.volume {
+        if value != self.volume && (allow_raise || value < self.volume) {
             self.tx.as_ref().ok_or(Failure::Closed)?.send(value).map_err(|_| Failure::Closed)?;
             self.volume = value;
         }

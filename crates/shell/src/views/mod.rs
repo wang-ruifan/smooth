@@ -114,7 +114,7 @@ pub fn topics(st: &State, monitor: isize, w: &What) -> u32 {
         What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
-        What::HomePod(_) => SOUND | ICONS | VIEW | APPS,
+        What::HomePod(_) => SOUND | ICONS | VIEW | APPS | EDIT,
         What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Calendar => AGENDA | CLOCK | EDIT | VIEW,
         What::Code => PILL | VIEW,

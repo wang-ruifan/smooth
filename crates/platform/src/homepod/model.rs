@@ -61,6 +61,10 @@ pub struct Room {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub profiles: Vec<super::Profile>,
+    pub active_profile: Option<String>,
+    #[serde(skip)]
+    pub retry_profile: Option<(String, super::Failure)>,
     pub speakers: Vec<Speaker>,
     pub selected: Vec<String>,
     pub resume: bool,
@@ -81,6 +85,9 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            profiles: super::profiles::defaults(),
+            active_profile: None,
+            retry_profile: None,
             speakers: vec![],
             selected: vec![],
             resume: false,
@@ -153,6 +160,7 @@ impl Settings {
             }
         }
         cfg.resume &= !cfg.selected.is_empty();
+        cfg.bind_profiles();
         Ok(cfg)
     }
 

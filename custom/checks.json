@@ -1,4 +1,8 @@
 [
+  { "feature": "声音方案", "file": "crates/platform/src/homepod/profiles.rs", "contains": "presets_keep_existing_routes_until_selected_and_lower_each_night_volume" },
+  { "feature": "声音方案", "file": "crates/platform/src/homepod/profiles.rs", "contains": "profiles_round_trip_independent_outputs_routes_and_last_choice" },
+  { "feature": "声音方案", "file": "crates/platform/src/homepod/profiles.rs", "contains": "failed_switch_restores_previous_profile_and_retries_requested_target" },
+  { "feature": "声音方案", "file": "crates/shell/src/views/homepod.rs", "contains": "profile_controls_switch_manage_and_show_unsaved_changes" },
   { "feature": "音乐胶囊频谱", "file": "crates/platform/src/audio.rs", "contains": "spectrum_keeps_sustained_sound_low_and_accents_each_beat" },
   { "feature": "多音箱", "file": "crates/platform/src/homepod/model.rs", "contains": "import_pair_as_one_room_with_two_independent_speakers" },
   { "feature": "HomePod 投放", "file": "crates/platform/src/homepod/transport.rs", "contains": "only_explicit_switches_can_take_over_a_busy_speaker" },
