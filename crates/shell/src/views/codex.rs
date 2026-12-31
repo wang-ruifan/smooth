@@ -1,7 +1,7 @@
 //! 汇总 Codex 状态、额度和对话排行的显示内容。
 use super::bar::{limit, percent, utc};
 use crate::state::{Act, State};
-use crate::ui::{tenths, Pulse, Role, Ui};
+use crate::ui::{g, tenths, Pulse, Role, Ui};
 use smooth_core::agents::Phase;
 use smooth_core::codex::Chat;
 use smooth_core::color::rgb;
@@ -41,6 +41,14 @@ pub fn windows(plan: &Plan) -> impl Iterator<Item = (&'static str, Option<&Windo
 }
 
 pub fn status(st: &State) -> String {
+    let waiting = st.codex.waiting();
+    if waiting != 0 {
+        return match language_code() {
+            "zh-cn" => format!("{waiting} 个待处理"),
+            "zh-tw" => format!("{waiting} 個待處理"),
+            _ => format!("{waiting} pending"),
+        };
+    }
     let label = match st.codex.phase {
         Some(Phase::Working) => tr("At work"),
         Some(Phase::Approval) => tr("Approval needed"),
@@ -140,7 +148,15 @@ pub fn detail(st: &State, plan: &Plan) -> String {
 }
 
 pub fn bar_indicator(ui: &mut Ui, area: Rect) {
-    let (c, phase) = (ui.c, ui.st.codex.phase);
+    task_icon(ui, area, ui.st.codex.phase, true);
+}
+
+fn task_icon(ui: &mut Ui, area: Rect, phase: Option<Phase>, animate: bool) {
+    let c = ui.c;
+    if !animate && phase == Some(Phase::Approval) {
+        ui.p.icon(g::SHIELD, area, 15.0, c.warn);
+        return;
+    }
     let (color, pulse) = match phase {
         Some(Phase::Approval | Phase::Question) => {
             let color = if c.edge.is_some() { c.warn } else { rgb(if c.dark { 0xf5be60 } else { 0x975509 }) };
@@ -178,7 +194,7 @@ pub fn bar_indicator(ui: &mut Ui, area: Rect) {
             (color, Pulse::Cursor)
         }
     };
-    if matches!(phase, Some(Phase::Working | Phase::Approval | Phase::Question)) && ui.st.moves() && !ui.st.saving() {
+    if animate && matches!(phase, Some(Phase::Working | Phase::Approval | Phase::Question)) && ui.st.moves() && !ui.st.saving() {
         ui.out.pulse = Some((area, color, pulse));
     } else {
         pulse.paint(ui.p, area, color);
@@ -206,11 +222,70 @@ pub fn missing_week(plan: &Plan) -> bool {
 }
 
 fn rows(st: &State) -> &[Chat] {
-    if st.codex_recent { &st.codex.recent } else { &st.codex.top }
+    if st.codex_recent {
+        &st.codex.recent
+    } else {
+        &st.codex.top
+    }
 }
 
 pub fn height(st: &State) -> f32 {
-    HEADER + ROW * rows(st).len() as f32
+    if !st.codex_pending {
+        return HEADER + ROW * rows(st).len() as f32;
+    }
+    let n = st.codex.tasks.len();
+    let waiting = st.codex.waiting();
+    HEADER + TASK_ROW * n.max(1) as f32 + GROUP * ((waiting > 0) as u8 + (waiting < n) as u8) as f32
+}
+
+const TASK_ROW: f32 = 46.0;
+const GROUP: f32 = 24.0;
+
+fn localized(cn: &'static str, tw: &'static str, en: &'static str) -> &'static str {
+    match language_code() {
+        "zh-cn" => cn,
+        "zh-tw" => tw,
+        _ => en,
+    }
+}
+
+fn tasks(ui: &mut Ui, area: &mut Rect) {
+    let (st, c) = (ui.st, ui.c);
+    if st.codex.tasks.is_empty() {
+        ui.center(tr("Nothing here yet"), area.cut_top(TASK_ROW), 12.5, 400, c.dim);
+        return;
+    }
+    let now = utc(st);
+    let mut group = None;
+    for task in &st.codex.tasks {
+        let working = task.phase == Phase::Working;
+        if group != Some(working) {
+            let label = if working { localized("正在运行", "正在執行", "Running") } else { localized("等待我处理", "等待我處理", "Needs attention") };
+            ui.text(label, area.cut_top(GROUP), 12.0, 600, c.dim);
+            group = Some(working);
+        }
+        let state = match task.phase {
+            Phase::Question => localized("等你回复", "等你回覆", tr("Input needed")),
+            Phase::Approval => localized("等你批准", "等你批准", tr("Approval needed")),
+            _ => localized("运行中", "執行中", tr("At work")),
+        };
+        let detail = if task.project.is_empty() { state.into() } else { format!("{} · {state}", task.project) };
+        let elapsed = span((now - task.since_ms / 1000).max(1));
+        let full = area.cut_top(TASK_ROW);
+        let mut row = full.inset(2.0, 3.0);
+        task_icon(ui, row.cut_left(16.0).center(16.0, 16.0), Some(task.phase), false);
+        row.cut_left(10.0);
+        ui.p.icon(g::RIGHT, row.cut_right(14.0), 11.0, c.faint);
+        row.cut_right(6.0);
+        let mut top = row.cut_top(21.0);
+        let width = ui.p.measure(&elapsed, 12.0, 400) + 10.0;
+        ui.right(&elapsed, top.cut_right(width), 12.0, 400, c.dim);
+        ui.text(&task.title, top, 13.0, 600, c.text);
+        ui.text(&detail, row, 12.0, 400, c.dim);
+        let spot = ui.spot(full, &task.title, 8.0, Act::CodexThread(task.id.clone()));
+        spot.detail = format!("{detail} · {elapsed}");
+        spot.tip = Some(format!("{} · {}", task.title, spot.detail));
+    }
 }
 
 pub fn chats(ui: &mut Ui, area: &mut Rect) {
@@ -221,20 +296,21 @@ pub fn chats(ui: &mut Ui, area: &mut Rect) {
     let width = ui.p.measure(&sum, 12.5, 600) + 8.0;
     let value = head.cut_right(width);
     ui.right(&sum, value, 12.5, 600, c.text);
-    let sorts: [(String, bool, Act); 2] = [
-        (tr("Usage").into(), !st.codex_recent, Act::CodexRecent(false)),
-        (tr("Latest").into(), st.codex_recent, Act::CodexRecent(true)),
+    let sorts: [(String, bool, Act); 3] = [
+        (localized("待处理", "待處理", "Pending").into(), st.codex_pending, Act::CodexPending),
+        (tr("Usage").into(), !st.codex_pending && !st.codex_recent, Act::CodexRecent(false)),
+        (tr("Latest").into(), !st.codex_pending && st.codex_recent, Act::CodexRecent(true)),
     ];
-    let tabs = sorts.iter().map(|(s, _, _)| ui.p.measure(s, 12.5, 600)).fold(26.0, f32::max) * 2.0 + 40.0;
-    let title = tr("Today's chats");
-    let title = if ui.p.measure(title, 12.5, 600) + tabs + 18.0 <= head.w { title } else { tr("Today") };
-    ui.text(title, head.cut_left((ui.p.measure(title, 12.5, 600) + 12.0).min(head.w * 0.5)), 12.5, 600, c.dim);
+    let tabs = sorts.iter().map(|(s, _, _)| ui.p.measure(s, 12.5, 600) + 20.0).sum::<f32>().max(168.0);
     ui.segments(head.cut_left(tabs.min(head.w)).inset(0.0, 5.0), &sorts);
     if let Some(n) = st.codex.tokens {
         let spot = ui.spot(value, tr("Today's chats"), 0.0, Act::None);
         (spot.role, spot.value, spot.glow) = (Role::Progress, 1.0, None);
         spot.detail = format!("{} Token", exact(n));
         spot.tip = Some(spot.detail.clone());
+    }
+    if st.codex_pending {
+        return tasks(ui, area);
     }
     let total = st.codex.tokens.unwrap_or_default().max(1) as f32;
     let time_width = if st.codex_recent { ui.p.measure(&st.clock(12 * 60 + 58), 12.0, 400) + 12.0 } else { 0.0 };
@@ -353,6 +429,34 @@ mod tests {
             st.rtl = true;
             assert_eq!(paint(&st), active);
             st.rtl = false;
+        }
+    }
+
+    #[test]
+    fn pending_rows_target_original_threads_even_with_identical_titles() {
+        let mut st = state();
+        st.accounts.push(Plan { id: "codex".into(), maker: "Codex".into(), name: "Codex".into(), ..Default::default() });
+        st.codex_pending = true;
+        st.codex_recent = true;
+        for (i, phase) in [Phase::Question, Phase::Approval, Phase::Working].into_iter().enumerate() {
+            st.codex.tasks.push(smooth_core::codex::Task { id: format!("00000000-0000-0000-0000-{i:012}"), title: "Same".into(), project: "Smooth".into(), phase, since_ms: (utc(&st) - 120) * 1000 });
+        }
+        assert!(status(&st).contains('2'));
+        let panel = crate::state::What::Widget(Island::Ai);
+        let ctx = screen(1080.0);
+        let easel = Easel::new();
+        for grouped in [false, true] {
+            st.cfg.ai.grouped = grouped;
+            let size = widgets::size(&st, ctx, &panel);
+            let (_, body) = easel.draw(&st, ctx, size, |ui| widgets::draw(ui, &panel)).body.unwrap();
+            let out = easel.draw(&st, ctx, (size.0 - 36.0, body), |ui| widgets::body(ui, &panel));
+            assert!(out.spots.iter().any(|s| matches!(s.act, Act::CodexPending) && matches!(s.role, Role::Radio(true))));
+            let rows: Vec<_> = out.spots.iter().filter(|s| s.label == "Same").collect();
+            assert_eq!(rows.len(), 3);
+            for (spot, task) in rows.iter().zip(&st.codex.tasks) {
+                assert!(matches!(&spot.act, Act::CodexThread(id) if id == &task.id));
+                assert!(matches!(spot.role, Role::Button) && spot.detail.contains("Smooth") && spot.r.bottom() <= body);
+            }
         }
     }
 

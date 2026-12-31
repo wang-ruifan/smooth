@@ -222,13 +222,27 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.argus = Some(Snapshot { request, exe: "argus.exe".into(), sensors, rows, history });
             What::Widget(island)
         }
-        "codex" | "codex-week" | "codex-week-question" | "codex-panel" | "codex-week-panel" | "codex-week-recent-panel" => {
+        "codex" | "codex-pending-panel" | "codex-week" | "codex-week-question" | "codex-panel" | "codex-week-panel" | "codex-week-recent-panel" => {
             st.accounts.retain(|p| p.id == "codex");
             if name == "codex-week-question" {
                 st.codex.phase = Some(Phase::Question);
                 st.codex.count = 1;
             }
             st.codex_recent = name == "codex-week-recent-panel";
+            if name == "codex-pending-panel" {
+                st.codex_pending = true;
+                st.codex.phase = Some(Phase::Question);
+                let now = crate::views::bar::utc(st);
+                for (title, phase, minutes) in [("播放器布局", Phase::Question, 8), ("更新检查", Phase::Approval, 2), ("HomePod 同步测试", Phase::Working, 5)] {
+                    st.codex.tasks.push(smooth_core::codex::Task {
+                        id: format!("00000000-0000-0000-0000-{minutes:012}"),
+                        title: title.into(),
+                        project: "Smooth".into(),
+                        phase,
+                        since_ms: (now - minutes * 60) * 1000,
+                    });
+                }
+            }
             if name.starts_with("codex-week") {
                 let now = crate::views::bar::utc(st);
                 let plan = st.accounts.first_mut()?;
@@ -1331,6 +1345,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         phase: Some(Phase::Working),
         count: 2,
         tokens: Some(1_264_810),
+        tasks: Vec::new(),
         top,
         recent,
     };

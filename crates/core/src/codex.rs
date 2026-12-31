@@ -14,13 +14,29 @@ pub struct Chat {
     pub last_active: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub phase: Phase,
+    pub since_ms: i64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub phase: Option<Phase>,
     pub count: usize,
     pub tokens: Option<u64>,
+    pub tasks: Vec<Task>,
     pub top: Vec<Chat>,
     pub recent: Vec<Chat>,
+}
+
+impl Snapshot {
+    pub fn waiting(&self) -> usize {
+        self.tasks.iter().take_while(|task| task.phase != Phase::Working).count()
+    }
 }
 
 pub fn titles(index: &str) -> HashMap<String, String> {
@@ -43,7 +59,10 @@ pub struct Session {
     activity: Option<(i64, Phase)>,
     turn: String,
     automatic: bool,
-    questions: HashSet<(String, usize)>,
+    started: i64,
+    seen: HashSet<String>,
+    questions: HashMap<(String, usize), i64>,
+    approvals: HashMap<String, i64>,
 }
 
 fn string<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -100,7 +119,7 @@ pub fn thread_link(thread: &str) -> Option<String> {
 
 impl Session {
     pub fn running(&self, now: i64) -> bool {
-        self.activity.is_some_and(|(at, phase)| now - at <= STALE_MS && matches!(phase, Phase::Working | Phase::Approval))
+        self.activity.is_some_and(|(at, phase)| phase == Phase::Working && (now - at <= STALE_MS || !self.questions.is_empty() || !self.approvals.is_empty()))
     }
 
     fn usage(&mut self, info: &Value, today: bool, at: i64) {
@@ -139,7 +158,7 @@ impl Session {
             && !head.contains("token_count")
             && !head.contains("session_meta")
             && !head.contains("turn_context")
-            && !(head.contains("response_item") && (!self.questions.is_empty() || head.contains("request_user_input") || head.contains("AskUserQuestion")))
+            && !(head.contains("response_item") && (!self.questions.is_empty() || line.contains("request_user_input") || line.contains("AskUserQuestion") || !self.approvals.is_empty()))
         {
             return;
         }
@@ -152,15 +171,22 @@ impl Session {
             }
             return;
         }
-        let Some(at) = millis(&v["timestamp"]) else { return };
+        let Some(at) = millis(&v["timestamp"]).filter(|&at| at > 0) else { return };
         let event = string(p, "type");
+        let turn = string(p, "turn_id");
+        let start = matches!(event, "task_started" | "turn_started");
+        if event != "token_count" && (at < self.started || (!start && !turn.is_empty() && !self.turn.is_empty() && turn != self.turn)) {
+            return;
+        }
         if kind == "turn_context" {
-            self.turn = string(p, "turn_id").into();
+            if !turn.is_empty() {
+                self.turn = turn.into();
+            }
             self.automatic = string(p, "approvals_reviewer") == "auto_review";
             return;
         }
         if kind == "response_item" {
-            if self.activity.is_some_and(|(_, phase)| phase == Phase::Working) && self.input(p, event) {
+            if self.activity.is_some_and(|(_, phase)| phase == Phase::Working) && self.input(p, event, at) {
                 self.activity = Some((at, Phase::Working));
             }
             return;
@@ -176,28 +202,50 @@ impl Session {
                 }
             }
             "task_started" | "turn_started" => {
-                self.turn = string(p, "turn_id").into();
+                if (!turn.is_empty() && turn == self.turn && self.activity.is_some()) || (turn.is_empty() && self.started == at) {
+                    return;
+                }
+                self.turn = turn.into();
+                self.started = at;
+                self.seen.clear();
+                self.approvals.clear();
                 self.automatic = false;
                 self.questions.clear();
                 self.activity = Some((at, Phase::Working));
             }
-            "exec_approval_request" | "apply_patch_approval_request" if !self.automatic => self.activity = Some((at, Phase::Approval)),
-            "exec_command_begin" | "patch_apply_begin" if self.activity.is_some_and(|(_, phase)| phase == Phase::Approval) => self.activity = Some((at, Phase::Working)),
-            "task_complete" | "task_completed" | "turn_complete" | "turn_completed" | "turn_aborted" | "turn_cancelled" | "turn_canceled" | "turn_stopped" | "task_failed" | "turn_failed"
-            | "task_error" | "turn_error" => {
-                let turn = string(p, "turn_id");
-                if !turn.is_empty() && !self.turn.is_empty() && turn != self.turn {
-                    return;
+            "exec_approval_request" | "apply_patch_approval_request" | "request_permissions" if !self.automatic && self.activity.is_some_and(|(_, p)| p == Phase::Working) => {
+                let id = string(p, "call_id");
+                if id.is_empty() || self.seen.insert(id.into()) {
+                    self.approvals.entry(id.into()).or_insert(at);
                 }
+            }
+            "exec_command_begin" | "patch_apply_begin" | "exec_approval_response" | "apply_patch_approval_response" | "request_permissions_response" => {
+                if self.resolve(string(p, "call_id")) {
+                    self.activity = Some((at, Phase::Working));
+                }
+            }
+            "task_complete" | "task_completed" | "turn_complete" | "turn_completed" | "turn_aborted" | "turn_cancelled" | "turn_canceled" | "turn_stopped" | "task_failed" | "turn_failed"
+            | "task_cancelled" | "task_canceled" | "task_aborted" | "turn_interrupted" | "task_error" | "turn_error" => {
+                self.approvals.clear();
                 self.questions.clear();
-                let failed = event.ends_with("failed") || event.ends_with("error");
-                self.activity = Some((at, if failed { Phase::Failed } else { Phase::Idle }));
+                let phase = if event.ends_with("failed") || event.ends_with("error") {
+                    Phase::Failed
+                } else if event.contains("complete") {
+                    Phase::Done
+                } else {
+                    Phase::Idle
+                };
+                self.activity = Some((at, phase));
             }
             _ => {}
         }
     }
 
-    fn input(&mut self, p: &Value, event: &str) -> bool {
+    fn resolve(&mut self, id: &str) -> bool {
+        self.approvals.remove(id).is_some() || self.approvals.remove("").is_some()
+    }
+
+    fn input(&mut self, p: &Value, event: &str, at: i64) -> bool {
         let id = string(p, "call_id");
         match event {
             "function_call" | "custom_tool_call" if !id.is_empty() => {
@@ -205,15 +253,21 @@ impl Session {
                 if !name.ends_with("request_user_input") && !name.ends_with("request_user_input_async") && name != "AskUserQuestion" {
                     return false;
                 }
+                if !self.seen.insert(id.into()) {
+                    return false;
+                }
                 let args = p.get("arguments").or_else(|| p.get("input")).and_then(Value::as_str).and_then(|s| serde_json::from_str::<Value>(s).ok());
                 let n = args.as_ref().and_then(|a| a["questions"].as_array()).map_or(1, Vec::len).clamp(1, 128);
-                self.questions.extend((0..n).map(|i| (id.into(), i)));
+                self.questions.extend((0..n).map(|i| ((id.into(), i), at)));
                 true
             }
-            "function_call_output" | "custom_tool_call_output" if self.questions.iter().any(|q| q.0 == id) => {
+            "function_call_output" | "custom_tool_call_output" => {
+                if !self.questions.keys().any(|q| q.0 == id) {
+                    return !id.is_empty() && self.approvals.remove(id).is_some();
+                }
                 // 保留异步提问，直到收到用户的逐项回复。
                 if !serde_json::from_str::<Value>(string(p, "output")).is_ok_and(|o| o["accepted"] == true) {
-                    self.questions.retain(|q| q.0 != id);
+                    self.questions.retain(|q, _| q.0 != id);
                 }
                 true
             }
@@ -236,31 +290,59 @@ impl Session {
     }
 }
 
+struct Signal {
+    at: i64,
+    since: i64,
+    phase: Phase,
+    turn: String,
+}
+
 #[derive(Default)]
 pub struct Activity {
-    latest: HashMap<String, (i64, Phase)>,
+    latest: HashMap<String, Signal>,
+    open: HashSet<(String, String)>,
 }
 
 impl Activity {
-    pub fn record(&mut self, id: &str, at: i64, phase: Phase) {
-        if self.latest.get(id).is_none_or(|(prev, _)| at >= *prev) {
-            self.latest.insert(id.to_owned(), (at, phase));
+    pub fn retain_live(&mut self, sessions: &HashMap<&str, &Session>) {
+        self.latest.retain(|id, _| sessions.contains_key(id.as_str()));
+    }
+
+    pub fn record(&mut self, id: &str, turn: &str, at: i64, phase: Phase) {
+        if phase == Phase::Working {
+            self.open.insert((id.into(), turn.into()));
         }
+        self.latest.insert(id.into(), Signal { at, since: at, phase, turn: turn.into() });
     }
 
     pub fn session(&mut self, s: &Session) {
-        if let Some((at, phase)) = s.activity {
-            self.record(&s.id, at, if s.questions.is_empty() { phase } else { Phase::Question });
+        let Some((at, phase)) = s.activity else { return };
+        if let Some(db) = self.latest.get(&s.id) {
+            if db.turn == s.turn {
+                if db.phase != Phase::Working {
+                    return;
+                }
+            } else if db.at >= s.started {
+                return;
+            }
         }
+        let (since, phase) = s
+            .questions
+            .values()
+            .map(|&t| (t, Phase::Question))
+            .chain(s.approvals.values().map(|&t| (t, Phase::Approval)))
+            .min_by_key(|&(t, p)| (t, p == Phase::Question))
+            .unwrap_or((if phase == Phase::Working { s.started } else { at }, phase));
+        self.latest.insert(s.id.clone(), Signal { at: at.max(since), since, phase, turn: s.turn.clone() });
     }
 
     pub fn hooks(&mut self, json: &str, sessions: &HashMap<&str, &Session>, now: i64) {
         let Ok(Value::Object(hooks)) = serde_json::from_str(json) else { return };
         for (id, hook) in hooks {
-            let Some(at) = millis(&hook["updatedAt"]) else { continue };
-            if now - at > STALE_MS {
+            if !sessions.contains_key(id.as_str()) {
                 continue;
             }
+            let Some(at) = millis(&hook["updatedAt"]) else { continue };
             let phase = match hook["state"].as_u64() {
                 Some(2) => Phase::Idle,
                 Some(3) => Phase::Working,
@@ -269,6 +351,20 @@ impl Activity {
                 _ => continue,
             };
             let turn = string(&hook, "turnId");
+            let local = self.latest.get(&id);
+            let same = local.is_some_and(|s| !turn.is_empty() && s.turn == turn);
+            if at <= 0 || at > now + 1000 || (now - at > STALE_MS && !(same && matches!(phase, Phase::Approval | Phase::Question) && self.open.contains(&(id.clone(), turn.into())))) {
+                continue;
+            }
+            if let Some(s) = local {
+                if (!turn.is_empty() && !s.turn.is_empty() && !same)
+                    || s.at > at
+                    || matches!(s.phase, Phase::Idle | Phase::Done | Phase::Failed)
+                    || (matches!(s.phase, Phase::Question | Phase::Approval) && phase != Phase::Idle)
+                {
+                    continue;
+                }
+            }
             if phase == Phase::Approval
                 && sessions.get(id.as_str()).is_some_and(|s| s.automatic && !turn.is_empty() && s.turn == turn)
                 && hook["pendingApprovals"].as_array().is_some_and(|a| {
@@ -281,24 +377,34 @@ impl Activity {
             {
                 continue;
             }
-            if let Some(&(last, local)) = self.latest.get(&id) {
-                if last > at && (phase != Phase::Approval || matches!(local, Phase::Idle | Phase::Failed)) || local == Phase::Question && phase == Phase::Working {
-                    continue;
-                }
-            }
-            self.latest.insert(id, (at, phase));
+            let since = local.filter(|s| s.phase == phase).map_or(at, |s| s.since);
+            self.latest.insert(id, Signal { at, since, phase, turn: turn.into() });
         }
     }
 
     pub fn summary(&self, now: i64, sessions: &HashMap<&str, &Session>, titles: &HashMap<String, String>) -> Snapshot {
         let mut out = Snapshot { phase: (!self.latest.is_empty() || !sessions.is_empty()).then_some(Phase::Idle), ..Default::default() };
-        for phase in [Phase::Approval, Phase::Question, Phase::Working, Phase::Failed] {
-            let count = self.latest.values().filter(|&&(at, p)| p == phase && now - at <= STALE_MS).count();
-            if count > 0 {
-                out.phase = Some(phase);
-                out.count = if phase == Phase::Failed { 0 } else { count };
-                break;
+        let title = |id: &str| {
+            titles.get(id).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(
+                || format!("…{}", id.chars().skip(id.chars().count().saturating_sub(8)).collect::<String>()),
+                |s| s.chars().take(128).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "),
+            )
+        };
+        for (id, signal) in &self.latest {
+            let phase = signal.phase;
+            if signal.at > now + 1000 || (now - signal.at > STALE_MS && !matches!(phase, Phase::Question | Phase::Approval)) {
+                continue;
             }
+            if phase == Phase::Failed {
+                out.phase = Some(phase);
+            } else if matches!(phase, Phase::Approval | Phase::Question | Phase::Working) && thread_link(id).is_some() {
+                out.tasks.push(Task { id: id.clone(), title: title(id), project: String::new(), phase, since_ms: signal.since });
+            }
+        }
+        out.tasks.sort_unstable_by(|a, b| (a.phase == Phase::Working, a.since_ms, &a.id).cmp(&(b.phase == Phase::Working, b.since_ms, &b.id)));
+        if let Some(first) = out.tasks.first() {
+            out.phase = Some(first.phase);
+            out.count = if first.phase == Phase::Working { out.tasks.len() } else { out.waiting() };
         }
         let mut rows = Vec::new();
         for (&id, s) in sessions {
@@ -310,13 +416,7 @@ impl Activity {
                 }
             }
         }
-        let chat = |&(id, tokens, at): &(&str, u64, i64)| {
-            let title = titles.get(id).map(|s| s.trim()).filter(|s| !s.is_empty()).map_or_else(
-                || format!("…{}", id.chars().skip(id.chars().count().saturating_sub(8)).collect::<String>()),
-                |s| s.chars().take(128).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" "),
-            );
-            Chat { title, tokens, last_active: at / 1000 }
-        };
+        let chat = |&(id, tokens, at): &(&str, u64, i64)| Chat { title: title(id), tokens, last_active: at / 1000 };
         // 分别从全部对话选取前五条。
         rows.sort_unstable_by_key(|&(id, n, _)| (Reverse(n), id));
         out.top = rows.iter().take(5).map(chat).collect();
@@ -411,23 +511,93 @@ mod tests {
             assert_eq!(s.questions.len(), 1 - i);
         }
         event(&mut s, 104, json!({"type":"task_complete"}));
-        assert_eq!(s.activity, Some((104000, Phase::Idle)));
+        assert_eq!(s.activity, Some((104000, Phase::Done)));
+    }
+
+    fn active(n: usize) -> Session {
+        let mut s = Session { id: format!("00000000-0000-0000-0000-{n:012}"), ..Default::default() };
+        event(&mut s, 100, json!({"type":"task_started","turn_id":"t"}));
+        s
+    }
+
+    fn snapshot(logs: &[Session], now: i64) -> Snapshot {
+        let mut activity = Activity::default();
+        for s in logs {
+            activity.session(s);
+        }
+        activity.summary(now * 1000, &HashMap::new(), &HashMap::new())
+    }
+
+    #[test]
+    fn pending_counts_threads_across_days_and_keeps_oldest_request() {
+        let mut logs: Vec<_> = (0..8).map(active).collect();
+        for (i, s) in logs.iter_mut().enumerate().take(7) {
+            let request = json!({"type":"exec_approval_request","call_id":"a"});
+            event(s, 110 - i as i64, request.clone());
+            event(s, 150, request);
+        }
+        let mut q = json!({"type":"function_call","encrypted_content":"x".repeat(750)});
+        q["name"] = json!("request_user_input_async");
+        q["call_id"] = json!("q");
+        event(&mut logs[0], 102, q.clone());
+        event(&mut logs[0], 151, q);
+        event(&mut logs[0], 86500, json!({"type":"token_count"}));
+        event(&mut logs[7], 86500, json!({"type":"token_count"}));
+        let out = snapshot(&logs, 86501);
+        assert_eq!((out.waiting(), out.count, out.tasks.len()), (7, 7, 8));
+        assert!(out.top.is_empty() && out.recent.is_empty());
+        assert_eq!((out.tasks[0].phase, out.tasks[0].since_ms), (Phase::Question, 102000));
+        assert_eq!((out.tasks[1].phase, out.tasks[1].since_ms), (Phase::Approval, 104000));
+        assert_eq!((out.tasks[7].phase, out.tasks[7].since_ms), (Phase::Working, 100000));
+    }
+
+    #[test]
+    fn pending_resolves_only_matching_calls_and_ignores_closed_turns() {
+        let mut s = active(1);
+        let ask = json!({"type":"exec_approval_request","call_id":"a"});
+        event(&mut s, 102, ask.clone());
+        event(&mut s, 103, json!({"type":"exec_command_begin","call_id":"b"}));
+        event(&mut s, 104, json!({"type":"turn_aborted","turn_id":"old"}));
+        assert_eq!(snapshot(&[s.clone()], 105).waiting(), 1);
+        event(&mut s, 106, json!({"type":"function_call_output","call_id":"a","output":"denied"}));
+        event(&mut s, 107, ask.clone());
+        assert_eq!(snapshot(&[s.clone()], 108).phase, Some(Phase::Working));
+        for (end, phase) in [("turn_cancelled", Phase::Idle), ("task_complete", Phase::Idle), ("turn_failed", Phase::Failed)] {
+            let mut s = active(2);
+            event(&mut s, 101, ask.clone());
+            event(&mut s, 102, json!({"type":end,"turn_id":"t"}));
+            event(&mut s, 103, json!({"type":"task_started","turn_id":"t"}));
+            event(&mut s, 104, ask.clone());
+            let out = snapshot(&[s], 105);
+            assert_eq!(out.phase, Some(phase));
+            assert!(out.tasks.is_empty());
+        }
+        let mut activity = Activity::default();
+        activity.record(&s.id, "t", 110000, Phase::Idle);
+        activity.session(&s);
+        assert!(activity.summary(111000, &HashMap::new(), &HashMap::new()).tasks.is_empty());
     }
 
     #[test]
     fn hooks_respect_automatic_review_completion_and_expiry() {
-        let mut s = Session { id: "thread".into(), ..Default::default() };
+        let mut s = Session { id: "11111111-1111-1111-1111-111111111111".into(), ..Default::default() };
         event(&mut s, 100, json!({"type":"task_started","turn_id":"t"}));
-        let hook = r#"{"thread":{"turnId":"t","state":4,"updatedAt":"1970-01-01T00:01:41.200Z","pendingApprovals":["Bash:1"]}}"#;
+        let hook = r#"{"11111111-1111-1111-1111-111111111111":{"turnId":"t","state":4,"updatedAt":"1970-01-01T00:01:41.200Z","pendingApprovals":["Bash:1"]}}"#;
         let phase = |s: &Session, now| {
             let mut activity = Activity::default();
             activity.session(s);
-            let sessions = HashMap::from([("thread", s)]);
+            let sessions = HashMap::from([(s.id.as_str(), s)]);
             activity.hooks(hook, &sessions, now);
             activity.summary(now, &sessions, &HashMap::new()).phase.unwrap()
         };
         assert_eq!(phase(&s, 102000), Phase::Approval);
         assert_eq!(phase(&s, 800000), Phase::Idle);
+        let mut activity = Activity::default();
+        activity.record(&s.id, "t", 100000, Phase::Working);
+        activity.session(&s);
+        let sessions = HashMap::from([(s.id.as_str(), &s)]);
+        activity.hooks(hook, &sessions, 800000);
+        assert_eq!(activity.summary(800000, &sessions, &HashMap::new()).waiting(), 1);
         event(&mut s, 102, json!({"type":"turn_context","turn_id":"t","approvals_reviewer":"auto_review"}));
         assert_eq!(phase(&s, 103000), Phase::Working);
         event(&mut s, 103, json!({"type":"task_complete","turn_id":"t"}));

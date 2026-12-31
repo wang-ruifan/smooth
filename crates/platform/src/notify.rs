@@ -20,6 +20,10 @@ mod codex;
 mod native;
 mod wpn;
 
+pub fn open_codex_thread(id: &str, launch: impl FnOnce(&str) -> bool) -> bool {
+    smooth_core::codex::thread_link(id).is_some_and(|url| codex::open_thread(None, &url, launch))
+}
+
 /// 保留通知正文的原始点击参数。
 fn destination(sender: &str, xml: &str, group: &str, tag: &str, arrival_ms: i64) -> Option<Click> {
     let click = session(sender, group).map(Click::Open).or_else(|| click_named(xml, tag));

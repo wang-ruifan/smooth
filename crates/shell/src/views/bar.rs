@@ -1021,6 +1021,9 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 f.gap(3.0);
                 let tokens = codex::compact(st.codex.tokens);
                 if f.down {
+                    if st.codex.waiting() > 0 {
+                        f.text(&st.codex.waiting().to_string(), 11.0, 600, c.warn);
+                    }
                     f.text(&tokens, 11.0, 600, c.text);
                 } else {
                     f.stacked(&codex::status(st), &format!("{tokens} Token"), f.wide("88.8M Token", 11.0, 400));

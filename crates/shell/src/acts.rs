@@ -715,8 +715,21 @@ impl App {
                 self.dirty |= topic::VIEW | topic::SCREEN;
             }
             Act::CodexRecent(recent) => {
+                self.st.codex_pending = false;
                 self.st.codex_recent = recent;
                 self.dirty |= topic::VIEW | topic::LIMITS;
+            }
+            Act::CodexPending => {
+                self.st.codex_pending = true;
+                self.dirty |= topic::VIEW | topic::LIMITS;
+            }
+            Act::CodexThread(id) => {
+                let tools = self.st.cfg.tools.clone();
+                self.expect();
+                self.close(false);
+                util::thread("codex-thread", move || {
+                    notify::open_codex_thread(&id, |url| try_launch(&tools, url));
+                });
             }
             Act::RunDialog => self.run_dialog(),
             Act::Terminal(admin) => {
