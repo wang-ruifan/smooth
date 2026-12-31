@@ -376,6 +376,7 @@ pub struct App {
     listening: Option<audio::LevelSource>,
     /// Whether the volume of single programs can be seen.
     mixing: bool,
+    watching_outputs: bool,
     /// Songs whose words were asked for, `None` until there is an answer.
     songs: HashMap<String, Option<Vec<Song>>>,
     /// The song to ask for next.
@@ -586,6 +587,7 @@ impl App {
             looks: 0,
             listening: None,
             mixing: false,
+            watching_outputs: false,
             songs: HashMap::new(),
             wish: String::new(),
             sings: false,
@@ -900,10 +902,18 @@ impl App {
         }
         self.look_at_devices();
         let routed = self.st.homepod.streaming() && !self.st.homepod.cfg.apps.is_empty() && self.st.track.is_some();
+        let mixer_open = match self.panel() {
+            Some(What::Quick(Quick::Sound)) => true,
+            Some(What::Quick(Quick::Main)) => self.st.mixer,
+            _ => false,
+        };
+        let outputs = self.st.homepod.remote() && mixer_open;
+        if outputs != std::mem::replace(&mut self.watching_outputs, outputs) {
+            let _ = self.to.audio.send(audio::Cmd::WatchOutputs(outputs));
+        }
         let mixing = routed
+            || mixer_open
             || match self.panel() {
-                Some(What::Quick(Quick::Sound)) => true,
-                Some(What::Quick(Quick::Main)) => self.st.mixer,
                 Some(What::Home) => self.st.cfg.home.media && self.st.track.is_some(),
                 Some(What::Player | What::HomePod(_)) => true,
                 _ => false,
@@ -1731,7 +1741,7 @@ impl App {
             Msg::Sound(mut s) => {
                 let louder = s.stepped.take().and_then(|(exe, v)| Some((st.owner.get(&st.wins.iter().find(|w| w.exe == exe)?.hwnd)?.clone(), v)));
                 // While a slider is being dragged it knows better.
-                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
+                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::Output(_) | Slide::App(_), ..));
                 if !mine && st.sound != s {
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
                     if !st.homepod.remote() {

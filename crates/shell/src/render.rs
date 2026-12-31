@@ -1190,7 +1190,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         source: Some(1),
         sources: 3,
     });
-    let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
+    let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h, level: Some((if h { 0.62 } else { 0.4 }, false)) };
     let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
     st.sound = os::audio::Sound {
         volume: 0.62,

@@ -15,7 +15,7 @@ fn t(zh: &'static str, en: &'static str) -> &'static str {
     }
 }
 
-fn computer() -> &'static str {
+pub(super) fn computer() -> &'static str {
     t("这台电脑", "This PC")
 }
 fn devices() -> &'static str {
@@ -688,6 +688,38 @@ mod tests {
         st.homepod.phase = Phase::Playing;
         st.sound.muted = true;
         st
+    }
+
+    #[test]
+    fn mixer_separates_pc_other_outputs_and_routed_speakers() {
+        use smooth_platform::audio::Device;
+        let mut st = example();
+        st.mixer = true;
+        st.sound.device = "pc".into();
+        for (id, v) in [("pc", 0.32), ("usb", 0.53)] {
+            st.sound.devices.push(Device { id: id.into(), name: id.into(), level: Some((v, false)), ..Default::default() });
+        }
+        st.homepod.cfg.apps.insert("music".into(), Route::Speakers(vec!["3".into()]));
+        let easel = Easel::new();
+        let ctx = screen(720.);
+        for page in [Quick::Main, Quick::Sound] {
+            let out = easel.draw(&st, ctx, (340., 700.), |ui| quick::body(ui, page));
+            let levels: Vec<_> = out
+                .spots
+                .iter()
+                .filter_map(|spot| match &spot.act {
+                    Act::Slide(Slide::Output(id) | Slide::Speaker(id)) => Some((id.as_str(), spot.value)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(levels, [("pc", 0.32), ("usb", 0.53), ("1", 0.28), ("2", 0.28), ("3", 0.28)]);
+        }
+        st.homepod.preview(&Cmd::Speaker("3".into(), 0.15));
+        assert_eq!(st.homepod.cfg.speaker("3").unwrap().volume, 0.15);
+        assert_eq!(st.homepod.cfg.speaker("1").unwrap().volume, 0.28);
+        st.homepod.cfg.apps.clear();
+        let out = easel.draw(&st, ctx, (340., 700.), |ui| quick::body(ui, Quick::Main));
+        assert!(!out.spots.iter().any(|s| matches!(&s.act, Act::Slide(Slide::Output(id)) if id == "pc")));
     }
 
     #[test]

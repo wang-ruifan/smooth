@@ -216,6 +216,7 @@ pub enum Field {
 pub enum Slide {
     Volume,
     Speaker(String),
+    Output(String),
     Brightness(isize),
     App(String),
     Seek,

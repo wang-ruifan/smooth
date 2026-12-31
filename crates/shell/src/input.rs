@@ -934,6 +934,16 @@ impl App {
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
+            Slide::Output(id) => {
+                if let Some(d) = self.st.sound.devices.iter_mut().find(|d| d.id == *id) {
+                    d.level = Some((v, v <= 0.001));
+                    if self.st.sound.device == *id {
+                        (self.st.sound.volume, self.st.sound.muted) = (v, v <= 0.001);
+                    }
+                    let _ = self.to.audio.send(audio::Cmd::OutputVolume(id.clone(), v));
+                    self.dirty |= topic::SOUND;
+                }
+            }
             Slide::Speaker(id) => self.cast(PodCmd::Speaker(id.clone(), v)),
             Slide::Volume if self.st.homepod.remote() => self.cast(PodCmd::Volume(v)),
             Slide::Volume => {
@@ -1237,6 +1247,7 @@ impl App {
     /// Where a slider stands, if the wheel may turn it.
     fn stands(&self, s: &Slide) -> Option<f32> {
         match s {
+            Slide::Output(id) => self.st.sound.devices.iter().find(|d| d.id == *id)?.level.map(|l| l.0),
             Slide::Speaker(id) => self.st.homepod.cfg.speaker(id).map(|s| s.volume),
             Slide::Volume => Some(self.st.output_level().0),
             Slide::Brightness(m) => self.st.screens.iter().find(|x| x.monitor == *m).map(|x| x.level),

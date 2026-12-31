@@ -19,6 +19,7 @@ pub struct Device {
     pub id: String,
     pub name: String,
     pub headphones: bool,
+    pub level: Option<(f32, bool)>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
@@ -45,6 +46,8 @@ pub struct Sound {
 pub enum Cmd {
     Refresh,
     Volume(f32),
+    OutputVolume(String, f32),
+    WatchOutputs(bool),
     /// Change by hundredths.
     Step(i32),
     /// Let hear how loud it is now.
@@ -142,7 +145,7 @@ impl IAudioSessionEvents_Impl for Listener_Impl {
 pub(super) fn enumerator() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
-fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
+fn devices(e: &IMMDeviceEnumerator, watch: bool) -> Result<Vec<Device>> {
     unsafe {
         let c = e.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
         let mut out = vec![];
@@ -151,7 +154,9 @@ fn devices(e: &IMMDeviceEnumerator) -> Result<Vec<Device>> {
             let p = d.OpenPropertyStore(STGM_READ)?;
             let key = PROPERTYKEY { fmtid: DEVPKEY_Device_FriendlyName.fmtid, pid: DEVPKEY_Device_FriendlyName.pid };
             let form = p.GetValue(&PKEY_AudioEndpoint_FormFactor).ok().and_then(|v| u32::try_from(&v).ok()).unwrap_or(1);
-            out.push(Device { id: take(d.GetId()?), name: p.GetValue(&key)?.to_string(), headphones: matches!(form as i32, 3 | 5) });
+            let id = take(d.GetId()?);
+            let level = if watch { d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok().and_then(|v| Some((v.GetMasterVolumeLevelScalar().ok()?, v.GetMute().ok()?.as_bool()))) } else { None };
+            out.push(Device { id, level, name: p.GetValue(&key)?.to_string(), headphones: matches!(form as i32, 3 | 5) });
         }
         Ok(out)
     }
@@ -299,6 +304,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
         let mut listen = false;
         let mut inputs: Vec<(String, IAudioEndpointVolume)> = vec![];
         let mut hush = Hush::default();
+        let mut outputs = false;
         let mut next = Cmd::Refresh;
         // Taken from the queue, but not yet its turn.
         let mut kept = None;
@@ -363,6 +369,13 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 }
             }
             match &next {
+                Cmd::OutputVolume(id, x) => {
+                    if let Ok(v) = e.GetDevice(&HSTRING::from(id)).and_then(|d| d.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)) {
+                        if v.SetMasterVolumeLevelScalar(x.clamp(0., 1.), std::ptr::null()).is_ok() {
+                            let _ = v.SetMute(*x <= 0.001, std::ptr::null());
+                        }
+                    }
+                }
                 Cmd::Device(id) => {
                     if let Ok(p) = CoCreateInstance::<_, IPolicyConfig>(&POLICY, None, CLSCTX_ALL) {
                         let id = HSTRING::from(id);
@@ -372,6 +385,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                     }
                 }
                 Cmd::Watch(w) => watch = *w,
+                Cmd::WatchOutputs(w) => outputs = *w,
                 Cmd::WatchMicrophones(w) => listen = *w,
                 _ => {}
             }
@@ -395,7 +409,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 }
             }
             let quiet = if listen { out(&muted()) } else { last.quiet };
-            let mut now = Sound { device: id, devices: devices(&e).unwrap_or_default(), quiet, stepped, ..Default::default() };
+            let mut now = Sound { device: id, devices: devices(&e, outputs).unwrap_or_default(), quiet, stepped, ..Default::default() };
             if let Some((d, v, _)) = &open {
                 now.volume = v.GetMasterVolumeLevelScalar().unwrap_or(0.0);
                 now.muted = v.GetMute().is_ok_and(|m| m.as_bool());
@@ -420,7 +434,7 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                 match (&next, &c) {
                     (_, Cmd::Refresh) => {}
                     (Cmd::Refresh, _) | (Cmd::Volume(_), Cmd::Volume(_)) => next = c,
-                    (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
+                    (Cmd::OutputVolume(a, _), Cmd::OutputVolume(b, _)) | (Cmd::Session(a, _), Cmd::Session(b, _)) if a == b => next = c,
                     (Cmd::Step(a), Cmd::Step(b)) => next = Cmd::Step(a + b),
                     (Cmd::SessionStep(a, m), Cmd::SessionStep(b, n)) if a == b => next = Cmd::SessionStep(b.clone(), m + n),
                     _ => {

@@ -225,7 +225,7 @@ fn foot_height(st: &State) -> f32 {
 
 fn sound_height(st: &State) -> f32 {
     let rows = st.sound.devices.len() + usize::from(st.cfg.quick.homepod);
-    28.0 + rows as f32 * 44.0 + 44.0 + session_height(st)
+    28.0 + rows as f32 * 44.0 + output_height(st) + 44.0 + session_height(st)
 }
 
 pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
@@ -508,7 +508,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     if st.mixer {
         ui.text(label, area.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         area.cut_bottom(12.0);
-        ui.out.body = Some((area, session_height(st)));
+        ui.out.body = Some((area, output_height(st) + session_height(st)));
     } else if area.h < all - 1.0 {
         // A low screen has no room for all of them at once.
         area.cut_bottom(8.0);
@@ -831,6 +831,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 let r = a.cut_top(44.0).inset(0.0, 2.0);
                 choice(ui, r, &d.name, !st.homepod.remote() && d.id == st.sound.device, Act::Output(d.id.clone()));
             }
+            output_levels(ui, &mut a);
             a.cut_top(12.0);
             part(ui, a.cut_top(28.0), tr("Apps"), "ms-settings:apps-volume");
             a.cut_top(4.0);
@@ -841,7 +842,10 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 choice(ui, a.cut_top(42.0).inset(0.0, 2.0), &p.name, p.active, Act::Plan(p.id));
             }
         }
-        Quick::Main if st.mixer => sessions(ui, a),
+        Quick::Main if st.mixer => {
+            output_levels(ui, &mut a);
+            sessions(ui, a);
+        }
         Quick::Main => small_tiles(ui, a),
     }
 }
@@ -891,6 +895,47 @@ fn line(ui: &mut Ui, r: Rect, (t, glyph): (Tile, char), name: &str, (sub, col): 
         let s = ui.spot(r, name, 12.0, act);
         s.detail = sub.into();
         s.alt = page(t);
+    }
+}
+
+fn outputs(st: &State) -> Vec<(String, f32, bool, Slide)> {
+    if !st.homepod.remote() {
+        return vec![];
+    }
+    let cfg = &st.homepod.cfg;
+    let mut rows = vec![];
+    for d in &st.sound.devices {
+        let pc = d.id == st.sound.device;
+        // 保留整机投放时由采集器接管的静音。
+        if pc && cfg.mute_computer && !cfg.routed() {
+            continue;
+        }
+        if let Some((v, muted)) = d.level {
+            let name = if pc { format!("{} · {}", super::homepod::computer(), d.name) } else { d.name.clone() };
+            rows.push((name, v, muted, Slide::Output(d.id.clone())));
+        }
+    }
+    for id in cfg.outputs() {
+        if let Some(s) = cfg.speaker(&id) {
+            rows.push((format!("AirPlay · {}", s.name), s.volume, cfg.muted, Slide::Speaker(id)));
+        }
+    }
+    rows
+}
+
+fn output_height(st: &State) -> f32 {
+    outputs(st).len() as f32 * 46.
+}
+
+fn output_levels(ui: &mut Ui, a: &mut Rect) {
+    for (name, v, muted, slide) in outputs(ui.st) {
+        let mut row = a.cut_top(46.).inset(5., 0.);
+        let slider = row.cut_right(row.w * 0.48).inset(0., 8.);
+        row.cut_right(10.);
+        ui.text(&name, row, 12.5, 600, ui.c.text);
+        let value = if muted { 0. } else { v };
+        ui.slider(slider, value, None, &pair(tr("Volume"), &name), slide);
+        level(ui, slider, value, &if muted { tr("Muted").to_string() } else { percent(v) });
     }
 }
 
