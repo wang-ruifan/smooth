@@ -21,6 +21,8 @@ use windows::core::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
+mod player;
+
 /// What painting needs to know.
 pub struct Cx<'a> {
     pub gfx: &'a Rc<Gfx>,
@@ -589,6 +591,7 @@ pub struct Page {
     root: ContainerVisual,
     above: ContainerVisual,
     chrome: Layer,
+    player: Option<player::Player>,
     size: Rect,
     body: Option<Body>,
     /// The list of the day, which scrolls apart from the other one.
@@ -627,6 +630,7 @@ impl Page {
             root,
             above,
             chrome,
+            player: None,
             size: Rect::default(),
             body: None,
             day: None,
@@ -728,11 +732,19 @@ impl Page {
             self.part_out(cx, old.visual.cast()?, true)?;
         }
         let mut out = Out::default();
+        let mut player = None;
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
-            views::draw(&mut ui, w);
+            if matches!(w, What::Player) && player::enabled(cx) {
+                player = views::home::player_chrome(&mut ui, true);
+            } else {
+                views::draw(&mut ui, w);
+            }
             out = ui.done();
         })?;
+        if player.is_some() || self.player.is_some() {
+            self.player_layers(cx, at, player)?;
+        }
         self.out = out;
         self.parts(cx, soft)?;
         self.sprites(cx)?;

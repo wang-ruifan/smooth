@@ -113,16 +113,23 @@ pub fn player_size(st: &State) -> (f32, f32) {
     (W, PAD * 2.0 + 116.0 + if tab(st) == Some(Tab::Lyrics) { 10.0 + 5.0 * row_height(Tab::Lyrics) } else { 0.0 })
 }
 pub fn draw_player(ui: &mut Ui) {
+    player_gradient(ui, music_color(ui.st));
+    player_chrome(ui, false);
+}
+
+pub fn player_gradient(ui: &Ui, tint: smooth_core::color::Color) {
     let panel = ui.p.area();
     if ui.c.edge.is_none() {
-        let tint = music_color(ui.st);
         let radius = super::radius(ui.st, &What::Player, ui.p.size);
         let depth = if ui.c.dark { 0.36 } else { 0.20 };
         ui.p.fill_gradient(panel, radius, &[(0., tint.alpha(depth)), (0.62, tint.alpha(depth * 0.42)), (1., tint.alpha(0.05))], false);
         ui.p.fill_gradient(panel, radius, &[(0., tint.alpha(0.12)), (0.8, tint.alpha(0.))], true);
     }
-    let mut a = panel.inset(PAD, PAD);
-    media(ui, a.cut_top(116.0), true);
+}
+
+pub fn player_chrome(ui: &mut Ui, layered: bool) -> Option<(Rect, Rect)> {
+    let mut a = ui.p.area().inset(PAD, PAD);
+    let parts = media(ui, a.cut_top(116.0), true, layered);
     a.cut_top(10.0);
     if tab(ui.st) == Some(Tab::Lyrics) {
         match rows(ui.st, Tab::Lyrics) {
@@ -130,6 +137,7 @@ pub fn draw_player(ui: &mut Ui) {
             n => ui.out.body = Some((a, n as f32 * row_height(Tab::Lyrics))),
         }
     }
+    parts
 }
 fn no_words(ui: &mut Ui, list: Rect) {
     let st = ui.st;
@@ -194,7 +202,7 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&date, rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
     if parts.media {
-        media(ui, a.cut_top(116.0), false);
+        media(ui, a.cut_top(116.0), false, false);
         a.cut_top(10.0);
     }
     if parts.timer {
@@ -299,9 +307,31 @@ pub fn player_name(st: &State, source: &str) -> String {
     }
 }
 
-fn media(ui: &mut Ui, r: Rect, standalone: bool) {
+pub fn player_cover(ui: &Ui, cover: Rect) {
+    let st = ui.st;
+    if let Some(k) = &st.cover {
+        ui.p.image(&k.1, cover, 13.0, 1.0);
+    } else if let Some(t) = &st.track {
+        ui.plate(cover, 13.0, ui.c.track);
+        ui.picture(&IconRef::App(t.app.clone()), cover.center(44.0, 44.0));
+    }
+}
+
+fn caption_style(artist: &str, standalone: bool) -> (&str, f32, f32, f32) {
+    let artist = if artist.is_empty() { tr("Unknown artist") } else { artist };
+    if standalone { (artist, 16.5, 13.5, 23.) } else { (artist, 14.5, 12.5, 20.) }
+}
+
+pub fn player_caption(ui: &Ui, top: Rect, standalone: bool) {
+    let Some(t) = &ui.st.track else { return };
+    let (artist, title_size, artist_size, offset) = caption_style(&t.artist, standalone);
+    ui.text(&t.title, rect(top.x, top.y, top.w, offset + 1.), title_size, 600, ui.c.text);
+    ui.text(artist, rect(top.x, top.y + offset, top.w, 18.0), artist_size, 400, ui.c.dim);
+}
+
+fn media(ui: &mut Ui, r: Rect, standalone: bool, layered: bool) -> Option<(Rect, Rect)> {
     let (st, c) = (ui.st, ui.c);
-    let Some(t) = &st.track else { return };
+    let t = st.track.as_ref()?;
     let tint = music_color(st);
     let open = player_target(st, &t.app).map(|act| match act {
         Act::App(id) => Act::Playing(id),
@@ -317,12 +347,8 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
             ui.p.fill(rect(cover.x - d, cover.y + 3. - d, cover.w + 2. * d, cover.h + 2. * d), 13. + d, smooth_core::color::Color::BLACK.alpha(0.07));
         }
     }
-    match &st.cover {
-        Some(k) => ui.p.image(&k.1, cover, 13.0, 1.0),
-        None => {
-            ui.plate(cover, 13.0, c.track);
-            ui.picture(&IconRef::App(t.app.clone()), cover.center(44.0, 44.0));
-        }
+    if !layered {
+        player_cover(ui, cover);
     }
     if let Some(act) = &open {
         let s = ui.spot(cover, tr("Open"), 13.0, act.clone());
@@ -357,11 +383,11 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
         let back = tabs(st).first().copied().unwrap_or_default();
         ui.icon_button(b, g::TEXT, tr("Lyrics"), Act::Tab(if on { back } else { Tab::Lyrics })).role = Role::Toggle(on);
     }
-    let artist = if t.artist.is_empty() { tr("Unknown artist") } else { &t.artist };
-    let (title_size, artist_size, offset) = if standalone { (16.5, 13.5, 23.) } else { (14.5, 12.5, 20.) };
-    ui.text(&t.title, rect(top.x, top.y, top.w, offset + 1.), title_size, 600, c.text);
-    ui.text(artist, rect(top.x, top.y + offset, top.w, 18.0), artist_size, 400, c.dim);
+    if !layered {
+        player_caption(ui, top, standalone);
+    }
     if let Some(act) = open {
+        let (artist, title_size, artist_size, _) = caption_style(&t.artist, standalone);
         let tw = ui.p.measure(&t.title, title_size, 600).max(ui.p.measure(artist, artist_size, 400));
         let hit = rect(top.x - 4.0, top.y, (tw + 8.0).min(top.w + 4.0), top.h);
         let s = ui.spot(hit, tr("Open"), 8.0, act);
@@ -412,6 +438,7 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool) {
     }
     keys.cut_left(18.0);
     loudness(ui, keys, &t.app);
+    Some((cover, top))
 }
 
 /// The volume of the program that plays, not of the computer.

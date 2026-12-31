@@ -355,6 +355,11 @@ impl App {
             Act::CloseWindow(h) => self.close_window(h),
 
             Act::Media(c) => {
+                match c {
+                    media::Cmd::Prev => self.st.previous_requested = Some(Instant::now()),
+                    media::Cmd::Next | media::Cmd::Source(_) => self.st.previous_requested = None,
+                    _ => {}
+                }
                 if c == media::Cmd::Toggle {
                     // Do not wait for the player to answer.
                     if let Some(mut t) = self.st.track.clone() {

@@ -187,6 +187,9 @@ impl Motion {
     pub fn verse(&self) -> (Option<Spring>, Duration) {
         (self.spring(11.0, 0.85), self.time(240.0))
     }
+    pub fn track_change(&self) -> (Duration, Duration) {
+        (self.time(400.), self.time(200.))
+    }
     pub fn content_in(&self) -> Duration {
         self.time(150.0)
     }

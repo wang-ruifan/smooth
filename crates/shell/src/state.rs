@@ -803,6 +803,7 @@ pub struct State {
     pub louder: Option<(String, f32)>,
     /// A new song, or one that was stopped or went on, is shown until then.
     pub song_until: Option<Instant>,
+    pub previous_requested: Option<Instant>,
     /// Until then the pill of an upright bar lies down for what has begun, see `pill_news`.
     pub told_until: Option<Instant>,
     /// The screen where a panel is open in the place an upright pill would lie down in.
@@ -1044,6 +1045,7 @@ impl State {
             volume_until: None,
             louder: None,
             song_until: None,
+            previous_requested: None,
             told_until: None,
             no_place: Cell::new(None),
             lyrics: None,
