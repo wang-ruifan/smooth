@@ -241,7 +241,11 @@ pub fn height(st: &State) -> f32 {
 const TASK_ROW: f32 = 46.0;
 const GROUP: f32 = 24.0;
 
-fn localized(cn: &'static str, tw: &'static str, en: &'static str) -> &'static str {
+pub(super) fn pending_label() -> &'static str {
+    localized("待处理", "待處理", "Pending")
+}
+
+pub(super) fn localized(cn: &'static str, tw: &'static str, en: &'static str) -> &'static str {
     match language_code() {
         "zh-cn" => cn,
         "zh-tw" => tw,
@@ -297,7 +301,7 @@ pub fn chats(ui: &mut Ui, area: &mut Rect) {
     let value = head.cut_right(width);
     ui.right(&sum, value, 12.5, 600, c.text);
     let sorts: [(String, bool, Act); 3] = [
-        (localized("待处理", "待處理", "Pending").into(), st.codex_pending, Act::CodexPending),
+        (pending_label().into(), st.codex_pending, Act::CodexPending),
         (tr("Usage").into(), !st.codex_pending && !st.codex_recent, Act::CodexRecent(false)),
         (tr("Latest").into(), !st.codex_pending && st.codex_recent, Act::CodexRecent(true)),
     ];

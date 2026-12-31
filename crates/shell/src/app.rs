@@ -3041,7 +3041,7 @@ impl App {
             What::Weather => self.st.forecast = 0,
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => {
-                self.st.codex_pending = self.st.codex.waiting() > 0;
+                self.st.open_codex_page();
                 self.after(Tick::Codex, 0);
                 self.after(Tick::Limits, 0);
             }

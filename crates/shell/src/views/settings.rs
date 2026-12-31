@@ -480,7 +480,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "alerts.downloads",
         ],
         Page::Keys => &["general.win_key", "general.alt_tab", "general.media_keys", "general.clips_key", "general.search_key", "switcher.same_app"],
-        Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.codex_status", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
+        Page::Ai => &["ai.t3", "ai.claude", "ai.codex", "ai.codex_status", "ai.codex_page", "ai.ask_claude", "ai.ask_codex", "ai.orca", "ai.number", "ai.both", "ai.count", "ai.detail", "ai.grouped", "ai.warn"],
         Page::Feeds => &["weather.units", "weather.air"],
         Page::Privacy => &["feeds.clipboard", "feeds.skip_secrets", "feeds.forget_days", "feeds.remember"],
         Page::About => &["general.updates"],
@@ -1288,6 +1288,13 @@ fn ai(l: &mut List) {
     l.section(tr("On the bar"));
     if cfg.ai.codex {
         l.toggle(tr("Codex status and tokens"), "", cfg.ai.codex_status, |c| c.ai.codex_status ^= true);
+        let title = super::codex::localized("展开默认页", "展開預設頁", "Default Codex tab");
+        l.pick(title, "", picks!(cfg.ai.codex_page, ai.codex_page;
+            tr("Automatic") => CodexPage::Auto,
+            super::codex::pending_label() => CodexPage::Pending,
+            tr("Usage") => CodexPage::Usage,
+            tr("Latest") => CodexPage::Recent,
+        ));
     }
     let all = details();
     let widest = all.iter().map(|d| l.ui.p.measure(d.1, 13.0, 600)).fold(0.0, f32::max);

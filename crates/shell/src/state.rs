@@ -4,7 +4,7 @@ use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::calendars::{self, Day};
 use smooth_core::color::{Color, Contrast, Palette};
-use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
+use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, CodexPage, Config, Corner, DateShows, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -940,6 +940,17 @@ pub struct NoteRow {
     pub open: bool,
 }
 impl State {
+    pub fn open_codex_page(&mut self) {
+        self.codex_pending = match self.cfg.ai.codex_page {
+            CodexPage::Auto => self.codex.waiting() > 0,
+            CodexPage::Pending => true,
+            page => {
+                self.codex_recent = page == CodexPage::Recent;
+                false
+            }
+        };
+    }
+
     pub fn new(cfg: Config, look: os::util::SystemLook) -> State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
@@ -1677,6 +1688,33 @@ pub mod tests {
         st.apps = apps;
         st
     }
+    #[test]
+    fn codex_default_page_applies_on_each_open() {
+        let mut st = with(vec![]);
+        assert_eq!(st.cfg.ai.codex_page, CodexPage::Auto);
+        st.codex_recent = true;
+        st.cfg.ai.codex_page = CodexPage::Pending;
+        st.open_codex_page();
+        assert!(st.codex_pending);
+        st.codex_pending = false;
+        st.open_codex_page();
+        assert!(st.codex_pending);
+
+        st.codex.tasks.push(smooth_core::codex::Task { id: "1".into(), title: String::new(), project: String::new(), phase: Phase::Approval, since_ms: 0 });
+        st.cfg.ai.codex_page = CodexPage::Usage;
+        st.open_codex_page();
+        assert!(!st.codex_pending && !st.codex_recent);
+        st.cfg.ai.codex_page = CodexPage::Recent;
+        st.open_codex_page();
+        assert!(!st.codex_pending && st.codex_recent);
+        st.cfg.ai.codex_page = CodexPage::Auto;
+        st.open_codex_page();
+        assert!(st.codex_pending);
+        st.codex.tasks.clear();
+        st.open_codex_page();
+        assert!(!st.codex_pending && st.codex_recent);
+    }
+
     #[test]
     fn start_uses_windows_pins_until_edited_independently() {
         let mut st = with(vec![]);

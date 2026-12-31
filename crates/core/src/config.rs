@@ -76,6 +76,9 @@ choice!(
     Number { Fullest, Session, Week }
 );
 choice!(
+    CodexPage { Auto, Pending, Usage, Recent }
+);
+choice!(
     /// What the numbers and rings of the AI limits stand for.
     Count { Left, Used }
 );
@@ -1061,6 +1064,7 @@ pub struct Ai {
     pub claude: bool,
     pub codex: bool,
     pub codex_status: bool,
+    pub codex_page: CodexPage,
     /// Ask Claude Code itself, which starts it for a moment. The same for Codex.
     pub ask_claude: bool,
     pub ask_codex: bool,
@@ -1319,6 +1323,7 @@ impl Default for Ai {
             claude: true,
             codex: true,
             codex_status: true,
+            codex_page: CodexPage::Auto,
             ask_claude: false,
             ask_codex: false,
             orca: false,
