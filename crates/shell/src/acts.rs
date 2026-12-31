@@ -108,7 +108,17 @@ impl App {
             if matches!(cmd, smooth_platform::homepod::Cmd::MusicOffset(_)) {
                 self.dirty |= topic::MEDIA;
             }
-            service.send(cmd);
+            let mut motion = self.st.profile_motion.borrow_mut();
+            let request = motion.request + 1;
+            let profile = match &cmd {
+                smooth_platform::homepod::Cmd::Apply(name) => Some(name.clone()),
+                _ => None,
+            };
+            if service.send(cmd, request) {
+                if let Some(name) = profile {
+                    motion.begin(request, name);
+                }
+            }
             self.dirty |= topic::SOUND | topic::PILL;
         }
     }

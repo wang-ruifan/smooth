@@ -138,7 +138,7 @@ mod tests {
         assert_eq!(request(&get.replace("GET", "POST"), 47100), Err(404));
         assert_eq!(request(&get.replace("127.0.0.1", "outside.test"), 47100), Err(403));
         assert_eq!(request(&get.replace("Host:", "Host: localhost:47100\r\nHost:"), 47100), Err(400));
-        let mut state = Snapshot { cfg: super::super::model::tests::pair(), phase: Phase::Playing };
+        let mut state = Snapshot { cfg: super::super::model::tests::pair(), phase: Phase::Playing, ..Default::default() };
         let info = payload(&state, Stats::default(), None);
         assert_eq!(info["videoDelayMs"], 532);
         state.cfg.apps.insert(r"c:\browser.exe".into(), Route::Computer);

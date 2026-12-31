@@ -32,13 +32,32 @@ pub enum Phase {
     Failed(Failure),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProfileStatus {
+    #[default]
+    Idle,
+    Probing,
+    Waiting,
+    Confirmed,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub cfg: Settings,
     pub phase: Phase,
+    pub request: u64,
+    pub profile_status: ProfileStatus,
 }
 
 impl Snapshot {
+    fn confirm_profile(&mut self, settled: Option<u64>, revision: u64) -> bool {
+        if self.profile_status != ProfileStatus::Waiting || settled != Some(revision) {
+            return false;
+        }
+        self.profile_status = ProfileStatus::Confirmed;
+        true
+    }
+
     pub fn streaming(&self) -> bool {
         self.phase == Phase::Playing
     }
@@ -158,7 +177,7 @@ impl Settings {
 }
 
 pub struct Service {
-    tx: Sender<Cmd>,
+    tx: Sender<(Cmd, u64)>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -180,27 +199,27 @@ impl Service {
             .ok()?;
         Some(Self { tx, worker: Some(worker) })
     }
-    pub fn send(&self, cmd: Cmd) {
-        let _ = self.tx.send(cmd);
+    pub fn send(&self, cmd: Cmd, request: u64) -> bool {
+        self.tx.send((cmd, request)).is_ok()
     }
 }
 
 impl Drop for Service {
     fn drop(&mut self) {
-        self.send(Cmd::Stop);
+        self.send(Cmd::Stop, 0);
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
     }
 }
 
-fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
+fn run(rx: Receiver<(Cmd, u64)>, post: Post<Snapshot>) {
     let _ = local::recover();
     let Ok(cfg) = Settings::load() else {
         post(Snapshot { phase: Phase::Failed(Failure::Settings), ..Default::default() });
         return;
     };
-    let mut state = Snapshot { cfg, phase: Phase::Computer };
+    let mut state = Snapshot { cfg, ..Default::default() };
     let mut discovery = Discovery::start();
     let mut session: Option<Session> = None;
     let mut server = status::Server::open(state.cfg.api_port, &state);
@@ -223,6 +242,7 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
         if let Some(active) = &mut session {
             if let Some(value) = active.status.try_iter().last().filter(|_| !active.cancelled()) {
                 stats = value;
+                changed |= state.confirm_profile(stats.settled, revision);
                 if stats.settled == Some(revision) {
                     previous = None;
                 }
@@ -238,6 +258,9 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
             if let Some(result) = active.finished() {
                 stats = Stats::default();
                 if !active.cancelled() {
+                    if probe.is_none() {
+                        state.profile_status = ProfileStatus::Idle;
+                    }
                     let failure = result.err().unwrap_or(Failure::Closed);
                     if let Some(old) = previous.take() {
                         state.cfg.rollback(&old, failure);
@@ -267,6 +290,9 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
                         state.phase = Phase::Connecting;
                     }
                     Err(f) => {
+                        if probe.is_none() {
+                            state.profile_status = ProfileStatus::Idle;
+                        }
                         if let Some(old) = previous.take() {
                             state.cfg.rollback(&old, f);
                             restart = state.cfg.resume.then(Instant::now);
@@ -305,18 +331,19 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(Failure::Network)),
             Err(mpsc::TryRecvError::Empty) => None,
         });
-        let cmd = if let Some(result) = checked {
+        let (cmd, request) = if let Some(result) = checked {
             let (name, _) = probe.take().unwrap();
             if let Err(f) = result {
+                state.profile_status = ProfileStatus::Idle;
                 state.cfg.retry_profile = Some((name, f));
                 changed = true;
                 continue;
             }
-            Cmd::Apply(name)
+            (Cmd::Apply(name), state.request)
         } else {
             match rx.recv_timeout(Duration::from_millis(if session.is_some() { 80 } else { 250 })) {
-                Ok(Cmd::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-                Ok(Cmd::Refresh) => {
+                Ok((Cmd::Stop, _)) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok((Cmd::Refresh, _)) => {
                     if let Some(d) = &mut discovery {
                         d.refresh();
                     } else {
@@ -335,6 +362,9 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
         let before = state.cfg.clone();
         if let Cmd::Apply(name) = cmd {
             probe = None;
+            state.request = request;
+            state.profile_status = ProfileStatus::Idle;
+            changed = true;
             let mut target = before.clone();
             if let Err(f) = target.apply_profile(&name) {
                 state.cfg.retry_profile = Some((name, f));
@@ -347,6 +377,7 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
                 if !extra.is_empty() {
                     let (tx, rx) = mpsc::channel();
                     probe = Some((name, rx));
+                    state.profile_status = ProfileStatus::Probing;
                     let _ = thread::Builder::new().name("HomePod probe".into()).spawn(move || {
                         let _ = tx.send(transport::probe(extra));
                     });
@@ -354,6 +385,9 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
                 }
             }
             state.cfg = target;
+            if state.cfg.resume {
+                state.profile_status = ProfileStatus::Waiting;
+            }
             if state.streaming() && state.cfg.resume && !Profile::capture(String::new(), &before).modified(&state.cfg) {
                 changed = true;
                 save = Some(Instant::now());
@@ -362,11 +396,14 @@ fn run(rx: Receiver<Cmd>, post: Post<Snapshot>) {
         } else {
             if matches!(cmd, Cmd::Computer | Cmd::Select(_) | Cmd::Scene(_) | Cmd::Route(..) | Cmd::LocalDefault(_)) {
                 probe = None;
+                state.profile_status = ProfileStatus::Idle;
+                changed = true;
                 previous = None;
                 state.cfg.retry_profile = None;
             }
             if matches!(cmd, Cmd::DeleteProfile(_) | Cmd::RenameProfile(..) | Cmd::SaveProfile(_)) {
                 probe = None;
+                state.profile_status = ProfileStatus::Idle;
                 if let Some(old) = &mut previous {
                     if !matches!(cmd, Cmd::SaveProfile(_)) {
                         old.change(cmd.clone());
@@ -424,8 +461,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn profile_confirmation_requires_current_settled_revision_after_probe() {
+        let mut state = Snapshot { phase: Phase::Playing, profile_status: ProfileStatus::Probing, ..Default::default() };
+        assert!(!state.confirm_profile(Some(1), 1));
+        state.profile_status = ProfileStatus::Waiting;
+        assert!(!state.confirm_profile(None, 2));
+        assert!(!state.confirm_profile(Some(1), 2));
+        assert!(state.confirm_profile(Some(2), 2));
+        assert!(!state.confirm_profile(Some(2), 2));
+        state.profile_status = ProfileStatus::Idle;
+        assert!(!state.confirm_profile(Some(2), 2));
+    }
+
+    #[test]
     fn music_offset_follows_scenes_and_survives_restart_without_changing_video() {
-        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Playing };
+        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Playing, ..Default::default() };
         let delay = |s: &Snapshot| s.music_delay("music.exe").as_millis();
         for (scene, ms) in [(Scene::Recommended, 152), (Scene::Game, 137), (Scene::Movie, 232), (Scene::Music, 532)] {
             state.change(Cmd::Scene(scene));
@@ -452,7 +502,7 @@ mod tests {
 
     #[test]
     fn music_delay_tracks_the_app_destination_and_first_audible_speaker() {
-        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Playing };
+        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Playing, ..Default::default() };
         let id = state.cfg.speakers[1].id.clone();
         state.cfg.speakers[1].delay_ms = 45;
         state.change(Cmd::LocalDefault(true));
@@ -473,7 +523,7 @@ mod tests {
 
     #[test]
     fn selecting_a_speaker_from_the_pc_only_casts_the_chosen_app() {
-        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Computer };
+        let mut state = Snapshot { cfg: model::tests::pair(), phase: Phase::Computer, ..Default::default() };
         state.change(Cmd::Computer);
         let selected = vec![state.cfg.selected[1].clone()];
         state.change(Cmd::Route(r"C:\Apps\Music.exe".into(), Route::Speakers(selected.clone())));

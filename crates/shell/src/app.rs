@@ -58,6 +58,7 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    ProfileFrame,
     MessageDue,
     Minute,
     Second,
@@ -783,6 +784,7 @@ impl App {
 
     fn refresh(&mut self, dirty: u32) {
         let frame = Instant::now();
+        self.st.profile_motion.get_mut().speed = self.motion.content_in();
         let mut failed = false;
         let mut whole = dirty == topic::ALL;
         for s in &mut self.screens {
@@ -808,6 +810,11 @@ impl App {
             // What has changed is forgotten by now, and a page may be half done, so everything starts over.
             self.after(Tick::Restyle, 250 << self.unpainted);
             self.unpainted += 1;
+        }
+        if self.panel() == Some(&What::HomePod(PodPage::Main)) {
+            if let Some(next) = self.st.profile_motion.get_mut().next.take() {
+                self.at(Tick::ProfileFrame, next);
+            }
         }
         self.take_off();
         if std::mem::take(&mut self.reveal) {
@@ -1003,6 +1010,7 @@ impl App {
 
     fn tick(&mut self, t: Tick) {
         match t {
+            Tick::ProfileFrame => self.dirty |= topic::PROFILE,
             Tick::StartGroup => self.arm_start_group(),
             Tick::MessageDue => self.remind_message(),
             Tick::Minute => {
@@ -1731,6 +1739,7 @@ impl App {
             }
             Msg::HomePod(snapshot) => {
                 if self.to.homepod.is_some() {
+                    st.profile_motion.get_mut().receive(&snapshot, Instant::now());
                     st.homepod = snapshot;
                     keys::POD_VOLUME.store(st.homepod.remote() && st.homepod.cfg.volume_keys, Relaxed);
                     let (level, _) = st.output_level();
@@ -3921,6 +3930,7 @@ impl App {
         if was.quick.homepod != now.quick.homepod && !self.run.trial && !self.run.hands_off {
             self.to.homepod = if now.quick.homepod { os::homepod::Service::start(self.link.post(Msg::HomePod)) } else { None };
             self.st.homepod = Default::default();
+            self.st.profile_motion = Default::default();
             keys::POD_VOLUME.store(false, Relaxed);
         }
         if was.pill != now.pill {

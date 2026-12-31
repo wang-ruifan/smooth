@@ -50,6 +50,7 @@ pub mod topic {
     pub const DISKS: u32 = 1 << 26;
     pub const TRAFFIC: u32 = 1 << 27;
     pub const GPU: u32 = 1 << 30;
+    pub const PROFILE: u32 = 1 << 31;
     pub const STATS: u32 = CPU | MEMORY | DISKS | TRAFFIC | GPU;
     pub const KEYBOARD: u32 = 1 << 28;
     /// Another second on the clock of the bar.
@@ -114,7 +115,7 @@ pub fn topics(st: &State, monitor: isize, w: &What) -> u32 {
         What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
-        What::HomePod(_) => SOUND | ICONS | VIEW | APPS | EDIT,
+        What::HomePod(_) => PROFILE | SOUND | ICONS | VIEW | APPS | EDIT,
         What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Calendar => AGENDA | CLOCK | EDIT | VIEW,
         What::Code => PILL | VIEW,

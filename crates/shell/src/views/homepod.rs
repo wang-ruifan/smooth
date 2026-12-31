@@ -1,4 +1,7 @@
 //! 从快捷设置切换房间、调节音量和分配应用。
+mod motion;
+pub use motion::ProfileMotion;
+use std::time::Instant;
 use super::{bar, quick};
 use crate::state::*;
 use crate::ui::{g, Ctx, Kind, Role, Ui};
@@ -239,7 +242,8 @@ fn tile(ui: &mut Ui, r: Rect, room: Option<&Room>) {
 fn slider(ui: &mut Ui, r: Rect, v: f32, label: &str, slide: Slide) {
     let c = ui.c;
     let line = rect(r.x, r.cy() - 2.75, r.w, 5.5);
-    let x = r.x + r.w * v.clamp(0., 1.);
+    let shown = if matches!(slide, Slide::Volume) { ui.st.profile_motion.borrow_mut().volume(v, Instant::now()) } else { v };
+    let x = r.x + r.w * shown.clamp(0., 1.);
     ui.p.fill(line, 3., c.track);
     ui.p.fill(rect(line.x, line.y, x - line.x, line.h), 3., tint(c));
     ui.p.circle(x, r.cy(), 7.25, tint(c));
@@ -288,15 +292,18 @@ fn profiles(ui: &mut Ui, mut row: Rect) {
         ui.icon_button(button, g::ADD, add, open(PodPage::Name(None)));
     }
     row.cut_right(6.);
-    let start = cfg.profiles.iter().position(|p| Some(&p.name) == cfg.active_profile.as_ref()).unwrap_or(0).saturating_sub(2);
+    let now = Instant::now();
+    let mut motion = ui.st.profile_motion.borrow_mut();
+    let selected = motion.pending.clone().or_else(|| cfg.active_profile.clone());
+    let start = cfg.profiles.iter().position(|p| Some(&p.name) == selected.as_ref()).unwrap_or(0).saturating_sub(2);
     let visible = &cfg.profiles[start..(start + 3).min(cfg.profiles.len())];
     let choices = visible
         .iter()
         .map(|p| {
-            let active = Some(&p.name) == cfg.active_profile.as_ref();
-            let dirty = active && p.modified(cfg);
+            let active = Some(&p.name) == selected.as_ref();
+            let dirty = active && motion.pending.is_none() && p.modified(cfg);
             let mut label = p.name.clone();
-            let width = row.w / visible.len() as f32 - 20.;
+            let width = row.w / visible.len() as f32 + 16.;
             while ui.p.measure(&label, 12.5, 600) > width - 20. && label.chars().count() > 1 {
                 label.pop();
             }
@@ -310,12 +317,27 @@ fn profiles(ui: &mut Ui, mut row: Rect) {
             (label, active, cast(Cmd::Apply(p.name.clone())))
         })
         .collect::<Vec<_>>();
-    let first = ui.out.spots.len();
-    ui.segments(row, &choices);
-    for ((spot, p), (label, active, _)) in ui.out.spots[first..].iter_mut().zip(visible).zip(&choices) {
+    ui.plate(row, 13., ui.c.well);
+    let mut left = row.inset(3., 3.);
+    let room = left.w - (choices.len() - 1) as f32 * 3.;
+    let widths: Vec<_> = choices.iter().map(|(label, _, _)| ui.p.measure(label.trim_end_matches(" •"), 12.5, 600) + 24.).collect();
+    let total = widths.iter().sum::<f32>();
+    let cells: Vec<_> = widths.into_iter().map(|width| {
+        let cell = left.cut_left(if total > room { width * room / total } else { width + (room - total) / choices.len() as f32 });
+        left.cut_left(3.);
+        cell
+    }).collect();
+    if let Some(index) = choices.iter().position(|(_, on, _)| *on) {
+        motion.highlight(ui, cells[index], now);
+    }
+    for (i, (p, (label, active, act))) in visible.iter().zip(&choices).enumerate() {
+        let ink = motion.ink(i, *active, now, ui.c);
+        ui.center(label, cells[i].inset(3., 0.), 12.5, 600, ink);
+        let spot = ui.spot(cells[i], label, 10., act.clone());
+        spot.role = Role::Radio(*active);
         spot.alt = open(PodPage::Manage(p.name.clone()));
         spot.label = p.name.clone();
-        if *active && p.modified(cfg) {
+        if *active && motion.pending.is_none() && p.modified(cfg) {
             spot.detail = t("已修改", "Modified").into();
             spot.tip = Some(format!("{} · {}", p.name, spot.detail));
         } else if spot.label != *label {
@@ -376,6 +398,7 @@ fn summary(st: &State) -> Vec<String> {
             keys.push(exe.into());
         }
     }
+    keys.sort();
     keys
 }
 
@@ -386,7 +409,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let mut header = a.cut_top(36.);
     ui.icon_button(header.cut_left(34.).center(32., 32.), g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
     ui.icon_button(header.cut_right(34.).center(32., 32.), g::REFRESH, tr("Refresh"), cast(Cmd::Refresh));
-    ui.center("AirPlay", header, 16., 600, c.text);
+    let now = Instant::now();
+    st.profile_motion.borrow_mut().header(ui, header, now);
     a.cut_top(12.);
     profiles(ui, a.cut_top(36.));
     a.cut_top(10.);
@@ -435,7 +459,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.right(&bar::percent(level(st)), volume.cut_right(45.), 13., 600, c.text);
     slider(ui, volume.inset(8., 0.), level(st), tr("Volume"), Slide::Volume);
     a.cut_top(12.);
-    for exe in summary(st) {
+    for (i, exe) in summary(st).into_iter().enumerate() {
         let r = a.cut_top(28.).inset(8., 0.);
         let label = match exe.rsplit('\\').next().unwrap_or_default().trim_end_matches(".exe") {
             "cloudmusic" => t("网易云音乐", "NetEase Music").into(),
@@ -444,6 +468,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         };
         let route = cfg.route(&exe);
         let ids = cfg.destinations(&route);
+        let icon = if ids.is_empty() { g::SCREEN } else { g::SPEAKER };
         let dest = if route == Route::Both {
             route_name(cfg, route)
         } else if ids.is_empty() {
@@ -453,7 +478,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         };
         let cells = r.columns(2, 8.);
         ui.text(&label, cells[0], 13., 500, c.text);
-        ui.right(&dest, cells[1], 13., 500, c.dim);
+        st.profile_motion.borrow_mut().route(ui, i, cells[1], (dest.clone(), icon), now);
         ui.spot(r, &label, 9., open(PodPage::Pick(exe))).detail = dest;
     }
     let mut scene = a.cut_top(38.);
@@ -462,8 +487,9 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let labels = [t("推荐", "Auto"), t("游戏", "Game"), t("影视", "Movie"), t("音乐", "Music")];
     let choices = Scene::ALL.into_iter().zip(labels).map(|(s, l)| (l.into(), s == cfg.scene, cast(Cmd::Scene(s)))).collect::<Vec<_>>();
     ui.segments(scene, &choices);
-    ui.plate(moon, 19., if cfg.night { tint(c) } else { c.well });
-    ui.p.icon(g::MOON, moon, 16., if cfg.night { on_tint(c) } else { c.text });
+    let night = st.profile_motion.borrow_mut().night(cfg.night, now);
+    ui.plate(moon, 19., c.well.mix(tint(c), night));
+    ui.p.icon(g::MOON, moon, 16., c.text.mix(on_tint(c), night));
     let label = t("夜间模式", "Night mode");
     let spot = ui.spot(moon, label, 19., cast(Cmd::Night));
     spot.tip = Some(label.into());
@@ -720,6 +746,33 @@ mod tests {
         st.homepod.cfg.apps.clear();
         let out = easel.draw(&st, ctx, (340., 700.), |ui| quick::body(ui, Quick::Main));
         assert!(!out.spots.iter().any(|s| matches!(&s.act, Act::Slide(Slide::Output(id)) if id == "pc")));
+    }
+
+    #[test]
+    fn profile_panel_returns_to_active_choice_and_keeps_retry_on_failure() {
+        let easel = Easel::new();
+        let mut st = example();
+        let ctx = screen(720.);
+        st.homepod.cfg.active_profile = Some("办公".into());
+        st.homepod.cfg.profiles[1].name = "客厅观影方案".into();
+        let render = |st: &State| easel.draw(st, ctx, size(st, ctx, &PodPage::Main), |ui| draw(ui, &PodPage::Main));
+        let initial = render(&st);
+        let selected = |out: &crate::ui::Out| {
+            let spot = out.spots.iter().find(|s| matches!(s.role, Role::Radio(true)) && matches!(s.act, Act::HomePod(Cmd::Apply(_)))).unwrap();
+            (spot.label.clone(), spot.r.w)
+        };
+        let (office, width) = selected(&initial);
+        assert_eq!(office, "办公");
+        st.profile_motion.get_mut().begin(1, "客厅观影方案".into());
+        let (movie, wide) = selected(&render(&st));
+        assert_eq!(movie, "客厅观影方案");
+        assert!(wide > width);
+        st.homepod.request = 1;
+        st.homepod.cfg.retry_profile = Some((movie.clone(), Failure::Offline));
+        st.profile_motion.get_mut().receive(&st.homepod, Instant::now());
+        let failed = render(&st);
+        assert_eq!(selected(&failed).0, office);
+        assert_eq!(failed.spots.iter().filter(|s| matches!(&s.act, Act::HomePod(Cmd::Apply(name)) if name == &movie)).count(), 2);
     }
 
     #[test]

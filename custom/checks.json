@@ -1,4 +1,7 @@
 [
+  { "feature": "声音方案", "file": "crates/platform/src/homepod/mod.rs", "contains": "profile_confirmation_requires_current_settled_revision_after_probe" },
+  { "feature": "声音方案", "file": "crates/shell/src/views/homepod/motion.rs", "contains": "latest_profile_ignores_stale_success_and_failure_even_for_same_name" },
+  { "feature": "声音方案", "file": "crates/shell/src/views/homepod/motion.rs", "contains": "profile_motion_retargets_without_jumps_and_keeps_manual_volume_direct" },
   { "feature": "声音方案", "file": "crates/platform/src/homepod/profiles.rs", "contains": "presets_keep_existing_routes_until_selected_and_lower_each_night_volume" },
   { "feature": "声音方案", "file": "crates/platform/src/homepod/profiles.rs", "contains": "profiles_round_trip_independent_outputs_routes_and_last_choice" },
   { "feature": "声音方案", "file": "crates/platform/src/homepod/profiles.rs", "contains": "failed_switch_restores_previous_profile_and_retries_requested_target" },
