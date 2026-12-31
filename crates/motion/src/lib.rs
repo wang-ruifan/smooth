@@ -171,6 +171,14 @@ impl Motion {
             Duration::from_secs_f32(ms / 1000.0 / self.k())
         }
     }
+    /// 共用封面和面板的弹簧，默认展开约 440 毫秒、收起约 340 毫秒。
+    pub fn album(&self, opening: bool) -> Option<Spring> {
+        if opening {
+            self.spring(20.6, 0.84)
+        } else {
+            self.spring(23.8, 0.94)
+        }
+    }
     /// The pill growing into a panel, an island opening.
     pub fn panel(&self) -> Option<Spring> {
         self.spring(15.0, 0.78)

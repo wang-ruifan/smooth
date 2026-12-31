@@ -258,9 +258,17 @@ impl Pulse {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Album {
+    pub area: Rect,
+    pub radius: f32,
+    pub expanded: bool,
+}
+
 /// Everything a view declares besides what it paints.
 #[derive(Default, Clone)]
 pub struct Out {
+    pub album: Option<Album>,
     pub spots: Vec<Spot>,
     /// Full cells, including the spaces between shortcuts and the end of the last row.
     pub pin_cells: Vec<Rect>,
@@ -296,6 +304,7 @@ impl Out {
         self.edits.iter_mut().for_each(|e| flip(&mut e.1));
         self.pin_cells.iter_mut().chain(&mut self.leaves).chain(&mut self.caret).chain(&mut self.centre).for_each(flip);
         self.body.iter_mut().chain(&mut self.day).chain(&mut self.ring).for_each(|b| flip(&mut b.0));
+        self.album.iter_mut().for_each(|a| flip(&mut a.area));
         self.wave.iter_mut().for_each(|w| flip(&mut w.0));
         self.pulse.iter_mut().for_each(|p| flip(&mut p.0));
         self.marquee.iter_mut().for_each(|t| flip(&mut t.0));
@@ -308,6 +317,7 @@ pub struct Ui<'a, 'p> {
     pub st: &'a State,
     pub c: Palette,
     pub out: Out,
+    pub separate_album: bool,
     pub ctx: Ctx,
 }
 
@@ -331,7 +341,7 @@ pub enum Kind {
 impl<'a, 'p> Ui<'a, 'p> {
     pub fn new(p: &'a mut Painter<'p>, st: &'a State, ctx: Ctx) -> Self {
         p.mirror(st.rtl);
-        Ui { p, st, c: st.pal, out: Out::default(), ctx }
+        Ui { p, st, c: st.pal, out: Out::default(), separate_album: false, ctx }
     }
     /// What the view declared, where it really is on the page. Until then all places count from the side where one begins to
     /// read; whoever paints afterwards means the real ones too.

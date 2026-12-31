@@ -1521,6 +1521,7 @@ fn says(f: &mut Flow, st: &State, ctx: Ctx, what: Pill, wide: f32) {
             f.add(30.0, |ui, r| {
                 let r = r.center(30.0, 30.0);
                 match &st.cover {
+                    Some(_) if ui.separate_album => ui.out.album = Some(crate::ui::Album { area: r, radius: 9., expanded: false }),
                     Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
@@ -1772,6 +1773,7 @@ fn brief(f: &mut Flow, st: &State, what: Pill) {
             f.add(30.0, |ui, r| {
                 let r = r.center(30.0, 30.0);
                 match &st.cover {
+                    Some(_) if ui.separate_album => ui.out.album = Some(crate::ui::Album { area: r, radius: 9., expanded: false }),
                     Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }

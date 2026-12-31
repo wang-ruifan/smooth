@@ -342,12 +342,16 @@ fn media(ui: &mut Ui, r: Rect, standalone: bool, layered: bool) -> Option<(Rect,
     }
     let mut a = if standalone { r.inset(6.0, 6.0) } else { r.inset(12.0, 12.0) };
     let cover = a.cut_left(a.h);
-    if standalone && c.edge.is_none() {
+    let separate = ui.separate_album && st.cover.is_some();
+    if separate {
+        ui.out.album = Some(crate::ui::Album { area: cover, radius: 13., expanded: true });
+    }
+    if standalone && c.edge.is_none() && (layered || !separate) {
         for d in [5., 3., 1.] {
             ui.p.fill(rect(cover.x - d, cover.y + 3. - d, cover.w + 2. * d, cover.h + 2. * d), 13. + d, smooth_core::color::Color::BLACK.alpha(0.07));
         }
     }
-    if !layered {
+    if !layered && !separate {
         player_cover(ui, cover);
     }
     if let Some(act) = &open {

@@ -20,6 +20,7 @@ use windows::core::*;
 use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
+mod album;
 mod player;
 
 /// What painting needs to know.
@@ -595,6 +596,8 @@ pub struct Page {
     above: ContainerVisual,
     chrome: Layer,
     player: Option<player::Player>,
+    still: Option<album::Still>,
+    bands: Option<ContainerVisual>,
     size: Rect,
     body: Option<Body>,
     /// The list of the day, which scrolls apart from the other one.
@@ -635,6 +638,8 @@ impl Page {
             above,
             chrome,
             player: None,
+            still: None,
+            bands: None,
             size: Rect::default(),
             body: None,
             day: None,
@@ -740,7 +745,8 @@ impl Page {
         let mut player = None;
         self.chrome.paint(at.w, at.h, k, |p| {
             let mut ui = Ui::new(p, cx.st, cx.ctx);
-            if matches!(w, What::Player) && player::enabled(cx) {
+            ui.separate_album = player::enabled(cx);
+            if matches!(w, What::Player) && ui.separate_album {
                 player = views::home::player_chrome(&mut ui, true);
             } else {
                 views::draw(&mut ui, w);
@@ -751,6 +757,7 @@ impl Page {
             self.player_layers(cx, at, player)?;
         }
         self.out = out;
+        self.still(cx)?;
         self.parts(cx, soft)?;
         self.sprites(cx)?;
         let (body, day) = (self.body.take(), self.day.take());
@@ -1367,6 +1374,9 @@ pub struct Surface {
     pub glass: Glass,
     pub page: Page,
     old: Vec<(Page, Instant)>,
+    flight: Option<album::Flight>,
+    pub float_phase: Option<CompositionPropertySet>,
+    linked: Option<CompositionPropertySet>,
     /// Where it is or is heading, in units of the interface.
     pub rect: Rect,
 }
@@ -1380,7 +1390,18 @@ impl Surface {
         }
         glass.style(style, &cx.st.pal)?;
         glass.set_anchor(anchor.0, anchor.1)?;
-        let mut s = Surface { what: what.clone(), key: views::key(cx.st, what, cx.ctx.monitor), swapped: false, page: Page::new(cx, &glass)?, glass, old: vec![], rect: r };
+        let mut s = Surface {
+            what: what.clone(),
+            key: views::key(cx.st, what, cx.ctx.monitor),
+            swapped: false,
+            page: Page::new(cx, &glass)?,
+            glass,
+            old: vec![],
+            flight: None,
+            float_phase: None,
+            linked: None,
+            rect: r,
+        };
         s.glass.move_to(s.shape(cx, r), None)?;
         s.page.paint(cx, &s.glass, what, r, false)?;
         Ok(s)
@@ -1431,6 +1452,7 @@ impl Surface {
         }
         self.what = what.clone();
         let sized = (px(r, cx.scale).w, px(r, cx.scale).h) != (self.page.size.w, self.page.size.h);
+        self.check_album(cx, sized && change != views::Change::Page);
         if change == views::Change::Content {
             // The chrome is painted again where it stands; only the list cross-fades.
             self.key = key;
@@ -1455,6 +1477,13 @@ impl Surface {
             };
             // Half a page must not stay behind.
             fill().inspect_err(|_| next.remove(&self.glass))?;
+            if let Some(curve) = self.exchange(cx, &mut next).inspect_err(|_| next.remove(&self.glass))? {
+                self.old.push((next, self.flight.as_ref().unwrap().until));
+                self.rect = r;
+                return self.glass.move_to(self.shape(cx, r), Some(curve));
+            }
+            self.finish_album();
+            self.float_phase = None;
             let out = cx.motion.content_out();
             // The pages change places even if they do not move: one of them would stay for good.
             let entered = next.enter(cx.motion, self.glass.anchor());
@@ -1470,6 +1499,8 @@ impl Surface {
     }
     /// Colours or sizes changed: start over, without a transition.
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
+        self.finish_album();
+        self.linked = None;
         self.glass.style(style, &cx.st.pal)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
@@ -1490,6 +1521,9 @@ impl Surface {
         self.rect.contains(x, y).then_some((x - self.rect.x, y - self.rect.y))
     }
     pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+        if self.flight.as_ref().is_some_and(|f| now >= f.until) {
+            self.finish_album();
+        }
         let glass = &self.glass;
         self.old.retain(|(p, t)| {
             if now >= *t {
@@ -1499,7 +1533,7 @@ impl Surface {
         });
         let a = self.glass.tick(now).ok().flatten();
         let b = self.page.tick(now);
-        self.old.iter().map(|o| o.1).chain(a).chain(b).min()
+        self.old.iter().map(|o| o.1).chain(a).chain(b).chain(self.flight.as_ref().map(|f| f.until)).min()
     }
 }
 

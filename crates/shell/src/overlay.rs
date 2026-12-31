@@ -673,6 +673,7 @@ impl Overlay {
             Some(Shape { rect: px(r, scale), radius: views::radius(st, &What::Island(i), (r.w, r.h)) * scale })
         };
         let source_was = panel.as_ref().and_then(|p| source(&p.what, &self.bar));
+        let music = |w: &What| matches!(w, What::Player | What::Home) && side.shows(Island::Pill);
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         let size = (self.m.w as f32, self.m.h as f32);
         let first = self.bar.is_empty();
@@ -837,7 +838,12 @@ impl Overlay {
                         }
                         continue;
                     }
-                    let make = || -> Result<Surface> {
+                    let mut make = || -> Result<Surface> {
+                        if music(&p.what) {
+                            if let Some(i) = self.leaving.iter().position(|(s, _)| s.what == p.what && s.float_phase.is_some()) {
+                                return Ok(self.leaving.remove(i).0);
+                            }
+                        }
                         let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
                         // A notification must not cover what somebody has opened.
                         let all = self.panels.Children()?;
@@ -848,13 +854,29 @@ impl Overlay {
                         }
                         Ok(s)
                     };
-                    let s = match make() {
+                    let mut s = match make() {
                         Ok(s) => s,
                         Err(e) => {
                             note(Err(e));
                             continue;
                         }
                     };
+                    if music(&p.what) {
+                        if let Some((_, bar)) = self.bar.iter_mut().find(|b| b.0 == Island::Pill) {
+                            let again = s.glass.leaving();
+                            match s.float_music(&cx, bar, true) {
+                                Ok(true) => {
+                                    if again {
+                                        note(s.update(&cx, &p.what, r, views::topic::ALL, motion.album(true)));
+                                    }
+                                    *slot = Some(s);
+                                    continue;
+                                }
+                                Err(e) => note(Err(e)),
+                                Ok(false) => {}
+                            }
+                        }
+                    }
                     if let Some(from) = source_was.filter(|_| panel.as_ref().is_some_and(|open| open.what == p.what)) {
                         note(s.unfold(&cx, Some(from)));
                         *slot = Some(s);
@@ -872,7 +894,19 @@ impl Overlay {
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
-                    let s = slot.take().unwrap();
+                    let mut s = slot.take().unwrap();
+                    if music(&s.what) {
+                        if let Some((_, bar)) = self.bar.iter_mut().find(|b| b.0 == Island::Pill) {
+                            match s.float_music(&cx, bar, false) {
+                                Ok(true) => {
+                                    self.leaving.push((s, None));
+                                    continue;
+                                }
+                                Err(e) => note(Err(e)),
+                                Ok(false) => {}
+                            }
+                        }
+                    }
                     note(match s.what {
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, &self.bar) {
@@ -885,12 +919,21 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        note(self.link_music());
         note(self.haul(st, motion, shown.cargo.as_ref(), dirty));
         if self.cargo.is_none() {
             self.pictures(motion);
         }
         self.mask(st);
         failed
+    }
+
+    fn link_music(&mut self) -> Result<()> {
+        let phase = self.pop.iter().chain(self.leaving.iter().map(|(s, _)| s)).find_map(|s| s.float_phase.as_ref());
+        if let Some((_, bar)) = self.bar.iter_mut().find(|b| b.0 == Island::Pill) {
+            bar.link_music(phase)?;
+        }
+        Ok(())
     }
 
     /// Take the settings along with the pointer, without a spring. Returns how far from the middle they are now.
@@ -1515,6 +1558,7 @@ impl Overlay {
             keep
         });
         if gone {
+            let _ = self.link_music();
             self.freshen();
         }
         if self.thumbs_at.is_some_and(|t| now >= t) {

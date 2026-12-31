@@ -11,7 +11,7 @@ pub(super) struct Player {
     mask: Layer,
     brush: CompositionColorBrush,
     tint: Color,
-    front: ContainerVisual,
+    pub(super) front: ContainerVisual,
     cover: Layer,
     art: Option<Rc<Bitmap>>,
     caption: Layer,

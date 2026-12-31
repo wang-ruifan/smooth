@@ -448,6 +448,11 @@ impl Glass {
         self.fade_until.set(Some(Instant::now() + time));
         fade(&self.root, None, 0.0, time, Duration::ZERO)
     }
+    /// 保持玻璃可见，等共享封面归位后再隐藏。
+    pub fn retire_at(&self, until: Instant) {
+        self.visible.set(false);
+        self.fade_until.set(Some(until));
+    }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {
         self.fade_until.get().is_some()
