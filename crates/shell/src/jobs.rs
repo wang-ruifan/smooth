@@ -68,6 +68,7 @@ pub enum Msg {
     Notes(os::notify::Event),
     DingTalk(os::dingtalk::Popup, Box<os::notify::Note>),
     ShowDingTalk,
+    MessageUnavailable(u64),
     NoteResult(Box<os::notify::Note>, bool, bool),
     Tray(os::tray::Event),
     Numbers(os::badges::Numbers),

@@ -143,7 +143,7 @@ fn head(xml: &str) -> Option<&str> {
 }
 
 /// What a click on a notification does.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Click {
     /// It opens an address.
     Open(String),

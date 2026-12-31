@@ -213,7 +213,7 @@ pub fn finish_writing() {
 }
 
 /// 只保留通知的显示内容和来源，重启后重新获取可用操作。
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeptNote {
     pub windows: Option<u32>,
     pub at: i64,
@@ -222,6 +222,36 @@ pub struct KeptNote {
     pub source: Option<String>,
     pub title: String,
     pub body: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Delay {
+    #[default]
+    Quarter,
+    Half,
+    Hour,
+    Tomorrow,
+    Custom,
+    Off,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MessageTask {
+    pub id: u64,
+    pub original: KeptNote,
+    pub click: Option<crate::toast::Click>,
+    pub controls: crate::toast::Controls,
+    pub text: String,
+    pub done: bool,
+    /// 保存下一次提醒的 UTC 秒数，送达后清空。
+    pub due: Option<i64>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct MessageTasks {
+    pub items: Vec<MessageTask>,
+    pub last: Delay,
+    pub serial: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]

@@ -2,13 +2,13 @@
 use quick_xml::{events::Event, Reader, XmlVersion};
 use std::collections::HashMap;
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Controls {
     pub inputs: Vec<Input>,
     pub buttons: Vec<Button>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Input {
     pub id: String,
     pub hint: String,
@@ -16,7 +16,7 @@ pub struct Input {
     pub options: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Button {
     pub label: String,
     pub action: Action,
@@ -24,7 +24,7 @@ pub struct Button {
     pub pending: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Action {
     Foreground(String),
     Background(String),

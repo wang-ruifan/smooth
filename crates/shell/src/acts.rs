@@ -423,6 +423,7 @@ impl App {
                 let gone = self.st.stash.clear();
                 self.forget_pictures(gone);
             }
+            Act::Message(cmd) => self.message_command(cmd, at),
             Act::TodoDone(i) => {
                 if let Some(t) = self.st.todos.get_mut(i) {
                     t.done ^= true;
@@ -468,21 +469,14 @@ impl App {
                     self.dismiss(id);
                 }
                 if let (Some(LocalNote::DingTalk(popup)), Some(n)) = (local, &note) {
-                    let link = self.link.clone();
-                    let target = n.clone();
-                    self.close(false);
-                    util::thread("dingtalk-open", move || {
-                        if !popup.open(&target) {
-                            link.send(jobs::Msg::ShowDingTalk);
-                        }
-                    });
+                    self.open_popup(popup, n.clone());
                     return;
                 }
                 match note {
                     _ if home => self.open(What::Home, Some(at.monitor), None),
                     _ if ding_history => self.show_dingtalk(),
                     _ if matches!(local, Some(LocalNote::Saved(_))) => {}
-                    Some(n) if native => self.hand_over(n),
+                    Some(n) if native => self.hand_over(n, None),
                     Some(notify::Note { click: Some(Click::Open(l)), .. }) => self.act(Act::Url(l), at),
                     Some(n) if n.tray.as_ref().is_some_and(tray::balloon_clicked) => {
                         // Not every program listens. Then its window has to do.
@@ -986,11 +980,11 @@ impl App {
         }
     }
     /// 先收起 Smooth 弹窗，保留 Windows 原通知直到点击送达。
-    fn hand_over(&mut self, note: notify::Note) {
+    pub(crate) fn hand_over(&mut self, note: notify::Note, message: Option<u64>) {
         let known: Vec<_> = self.st.notes.iter().filter(|n| !self.st.local_notes.contains_key(&n.id)).cloned().collect();
         let link = self.link.clone();
         let tools = self.st.cfg.tools.clone();
-        self.st.toast.take_if(|t| t.note.id == note.id);
+        self.st.toast.take_if(|t| t.note.same_notification(&note));
         self.dirty |= topic::NOTES;
         self.close(false);
         util::thread("click", move || {
@@ -1000,7 +994,20 @@ impl App {
                 }
                 try_launch(&tools, url)
             });
-            link.send(jobs::Msg::NoteResult(Box::new(note), result == notify::Activation::Delivered, false));
+            if let (Some(id), notify::Activation::Unavailable) = (message, result) {
+                link.send(jobs::Msg::MessageUnavailable(id));
+            } else {
+                link.send(jobs::Msg::NoteResult(Box::new(note), result == notify::Activation::Delivered, false));
+            }
+        });
+    }
+    pub(crate) fn open_popup(&mut self, popup: dingtalk::Popup, target: notify::Note) {
+        let link = self.link.clone();
+        self.close(false);
+        util::thread("dingtalk-open", move || {
+            if !popup.open(&target) {
+                link.send(jobs::Msg::ShowDingTalk);
+            }
         });
     }
     /// 优先还原钉钉主窗口，收进托盘或退出后从开始菜单启动。
@@ -1207,6 +1214,7 @@ impl App {
                 self.open(What::HomePod(PodPage::Main), None, None);
             }
             Field::FolderName => self.set_field(None),
+            Field::MessageTime(_) | Field::MessageText(_) => self.save_message_field(f),
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.

@@ -93,6 +93,8 @@ pub enum Quick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
+    Message(crate::message_tasks::Target),
+    RemoveMessage(u64),
     App(String),
     /// An app with an icon for each window, and this one.
     One(String, isize),
@@ -183,6 +185,8 @@ pub enum Tab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Field {
+    MessageText(u64),
+    MessageTime(crate::message_tasks::Target),
     Reply(u32, usize),
     Search,
     FolderName,
@@ -259,6 +263,7 @@ impl Act {
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    Message(crate::message_tasks::Command),
     None,
     HomePod(os::homepod::Cmd),
     Open(What),
@@ -503,6 +508,7 @@ pub struct Toast {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
+    Message(u64),
     /// Whoever sent it.
     Sender,
     /// The same, but it only flashed.
@@ -817,6 +823,9 @@ pub struct State {
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
+    pub messages: smooth_core::store::MessageTasks,
+    pub undo_message: Option<u64>,
+    pub message_popups: HashMap<u64, os::dingtalk::Popup>,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub habits: Habits,
@@ -1036,6 +1045,9 @@ impl State {
             events: vec![],
             own: vec![],
             todos: vec![],
+            messages: Default::default(),
+            undo_message: None,
+            message_popups: Default::default(),
             stash: Default::default(),
             screen: Default::default(),
             habits: Default::default(),

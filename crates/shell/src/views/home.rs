@@ -1,5 +1,6 @@
 //! The pill's main panel: music, timer, things kept, the day.
 use super::bar::{greeting, music_color};
+use crate::message_tasks::{self, Command, Target};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
@@ -21,7 +22,7 @@ const EVENTS: usize = 4;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash, Tab::Stash), (h.todo || !st.messages.items.is_empty(), Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
 }
 fn has_lyrics(st: &State) -> bool {
     st.cfg.pill.lyrics && st.music().is_some()
@@ -207,7 +208,7 @@ pub fn draw(ui: &mut Ui) {
                 .map(|t| {
                     let (name, n) = match t {
                         Tab::Stash => (tr("Stash"), 0),
-                        Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
+                        Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count() + st.messages.items.iter().filter(|t| !t.done).count()),
                         Tab::Notes => (tr("Notifications"), st.unread()),
                         Tab::Lyrics => (tr("Lyrics"), 0),
                     };
@@ -219,12 +220,21 @@ pub fn draw(ui: &mut Ui) {
         }
         let mut list = a.cut_top(height);
         a.cut_top(10.0);
-        if on == Tab::Todo {
+        let editing = st.field.filter(|f| matches!((on, f),
+            (Tab::Todo, Field::MessageText(_) | Field::MessageTime(Target::Existing(_))) | (Tab::Notes, Field::MessageTime(Target::New(..)))));
+        if let Some(f) = editing {
+            let mut row = list.cut_bottom(36.0);
+            ui.icon_button(row.cut_right(34.0), g::CLOSE, "取消", Act::Message(Command::Cancel));
+            ui.icon_button(row.cut_right(34.0), g::CHECK, "保存", Act::Message(Command::Save(f)));
+            let label = if matches!(f, Field::MessageText(_)) { "编辑待办" } else { "YYYY-MM-DD HH:MM" };
+            ui.field(row, f, label, None, 13.0);
+            list.cut_bottom(6.0);
+        } else if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
-        if on == Tab::Notes && rows > 0 {
+        if on == Tab::Notes && rows > 0 && editing.is_none() {
             ui.button(list.cut_bottom(28.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
             list.cut_bottom(6.0);
         }
@@ -504,7 +514,7 @@ fn timer(ui: &mut Ui, r: Rect) {
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
-        Tab::Todo => st.todos.len(),
+        Tab::Todo => st.todos.len() + st.messages.items.len(),
         Tab::Lyrics => st.lyrics.as_ref().map_or(0, |l| l.len()),
         Tab::Notes => st.note_rows().len(),
     }
@@ -512,6 +522,9 @@ fn rows(st: &State, t: Tab) -> usize {
 fn list_height(st: &State, t: Tab) -> f32 {
     if t == Tab::Notes {
         return st.note_rows().iter().map(|r| row_height(t) + super::note::height(&st.notes[r.i])).sum();
+    }
+    if t == Tab::Todo {
+        return st.todos.len() as f32 * row_height(t) + st.messages.items.len() as f32 * MESSAGE_HEIGHT;
     }
     rows(st, t) as f32 * row_height(t)
 }
@@ -531,6 +544,41 @@ pub fn ago(st: &State, utc: i64) -> String {
         3600..=86399 => format!("{} {}", s / 3600, tr("h")),
         _ => smooth_core::i18n::plural((s / 86400) as u64, "day", "days"),
     }
+}
+
+const MESSAGE_HEIGHT: f32 = 66.0;
+
+fn message_row(ui: &mut Ui, mut area: Rect, t: &smooth_core::store::MessageTask) {
+    let (st, c, id) = (ui.st, ui.c, t.id);
+    let mut top = area.cut_top(32.0);
+    let check = top.cut_left(36.0);
+    ui.spot(check, &t.text, 10.0, Act::Message(Command::Toggle(id))).role = Role::Toggle(t.done);
+    if t.done {
+        ui.p.fill(check.center(18.0, 18.0), 9.0, c.accent);
+        ui.p.icon(g::CHECK, check, 11.0, c.on_accent);
+    } else {
+        ui.p.stroke(check.center(18.0, 18.0), 9.0, 1.5, c.faint);
+    }
+    ui.icon_button(top.cut_right(30.0), g::CLOSE, "删除待办", Act::Open(What::Menu(Menu::RemoveMessage(id))));
+    if st.undo_message == Some(id) {
+        ui.icon_button(top.cut_right(30.0), g::BACK, "撤销转换并取消提醒", Act::Message(Command::Undo(id)));
+    }
+    ui.icon_button(top.cut_right(30.0), g::EDIT, "编辑待办", Act::Message(Command::Edit(id)));
+    ui.text(&t.text.replace('\n', " "), top, 13.0, 600, if t.done { c.faint } else { c.text });
+    ui.spot(top, &t.text, 8.0, Act::Message(Command::Edit(id))).tip = Some(t.text.clone());
+    area.cut_left(36.0);
+    if !t.done {
+        let time = t.due.map(|d| {
+            let local = smooth_platform::util::to_local(d);
+            let date = smooth_core::date::Date::of(local);
+            let clock = st.clock(minutes(local));
+            if date == st.today() { format!("{clock} 提醒") } else { format!("{}/{} {clock}", date.m, date.d) }
+        }).unwrap_or_else(|| "修改时间".into());
+        let button = area.cut_right(138.0).center(138.0, 28.0);
+        ui.button(button, Some(g::CLOCK), &time, Kind::Quiet, Act::Open(What::Menu(Menu::Message(Target::Existing(id))))).tip = Some("修改时间".into());
+    }
+    ui.button(area.cut_right(104.0).center(102.0, 28.0), None, "查看原消息", Kind::Quiet, Act::Message(Command::Original(id))).tip = Some(t.original.body.clone());
+    ui.text(&message_tasks::sender(t), area, 11.5, 400, c.dim);
 }
 
 pub fn body(ui: &mut Ui) {
@@ -569,6 +617,9 @@ pub fn body(ui: &mut Ui) {
             ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
         Tab::Todo => {
+            for t in &st.messages.items {
+                message_row(ui, a.cut_top(MESSAGE_HEIGHT), t);
+            }
             for (i, t) in st.todos.iter().enumerate() {
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
@@ -632,7 +683,12 @@ pub fn body(ui: &mut Ui) {
                     super::note::controls(ui, n, a.cut_top(super::note::height(n)).inset(10.0, 0.0));
                 }
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                ui.spot(hit, &pair(n.whole_sender(), format!("{}. {}", n.title, n.body)), 12.0, Act::NoteOpen(n.id)).alt = super::note::about(st, n, false).unwrap_or(Act::None);
+                let linked = st.message_for(n);
+                let action = linked.map(|id| Act::Message(Command::Show(id))).or_else(|| {
+                    message_tasks::eligible(n).then_some(Act::Open(What::Menu(Menu::Message(Target::New(n.id, n.at)))))
+                });
+                let s = ui.spot(hit, &pair(n.whole_sender(), format!("{}. {}", n.title, n.body)), 12.0, Act::NoteOpen(n.id));
+                s.alt = action.clone().or_else(|| super::note::about(st, n, false)).unwrap_or(Act::None);
                 r.cut_left(8.0);
                 ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
                 r.cut_left(10.0);
@@ -642,8 +698,17 @@ pub fn body(ui: &mut Ui) {
                 } else {
                     ui.icon_button(close, g::CLOSE, tr("Dismiss all"), Act::NotesDismiss(std::iter::once(n.id).chain(row.behind.iter().copied()).collect()));
                 }
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.headline(&n.title, n.source.as_deref(), rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0);
+                let mut time = rect(r.right() - 82.0, r.y + 2.0, 82.0, 28.0);
+                if let Some(act) = action {
+                    let label = if linked.is_some() { "查看待办" } else { "转为待办" };
+                    let glyph = if linked.is_some() { g::TODO } else { g::DOWN };
+                    ui.p.icon(glyph, time.cut_right(22.0), 11.0, if linked.is_some() { c.accent } else { c.faint });
+                    let button = ui.spot(rect(time.x, time.y, 82.0, time.h), label, 12.0, act.clone());
+                    button.alt = act;
+                    button.tip = Some(label.into());
+                }
+                ui.right(&ago(st, n.at), time, 11.5, 400, c.faint);
+                ui.headline(&n.title, n.source.as_deref(), rect(r.x, r.y + 6.0, r.w - 86.0, 20.0), 13.0);
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
                 let mut words = rect(r.x, r.y + 25.0, r.w, 32.0);
                 if let Some(from) = row.group {
@@ -974,6 +1039,26 @@ mod tests {
                 asks: false,
             })
             .collect()
+    }
+
+    #[test]
+    fn message_task_menu_skips_codes_and_reminder_buttons_fit() {
+        let easel = Easel::new();
+        let mut st = state();
+        st.tab = Tab::Notes;
+        st.notes = notes(2);
+        st.notes[1].body = "验证码 123456".into();
+        let ctx = screen(1080.);
+        let list = easel.draw(&st, ctx, (404., list_height(&st, Tab::Notes)), body);
+        assert_eq!(list.spots.iter().filter(|s| matches!(s.act, Act::Open(What::Menu(Menu::Message(_))))).count(), 1);
+        assert!(list.spots.iter().any(|s| matches!(s.alt, Act::Open(What::Menu(Menu::Message(Target::New(1, _)))))));
+        st.toast = Some(Toast { note: st.notes[0].clone(), to: To::Message(7), until: std::time::Instant::now() + std::time::Duration::from_secs(30) });
+        let size = (super::super::note::W, super::super::bar::pill_height(&st, 1));
+        for out in [easel.draw(&st, ctx, size, super::super::note::draw), easel.draw(&st, ctx, size, |ui| super::super::bar::draw(ui, smooth_core::config::Island::Pill))] {
+            for label in ["已完成", "稍后提醒", "查看"] {
+                assert!(out.spots.iter().any(|s| s.label == label && s.r.right() <= size.0 && s.r.bottom() <= size.1), "{label}");
+            }
+        }
     }
 
     #[test]

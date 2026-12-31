@@ -19,6 +19,7 @@ const MOST: f32 = 68.0;
 pub fn whole(t: &Toast) -> (String, Act) {
     let act = match &t.to {
         To::Sender | To::Flash | To::Timer(_) | To::Event(_) => Act::NoteOpen(t.note.id),
+        To::Message(id) => Act::Message(crate::message_tasks::Command::Show(*id)),
         To::Thread(id) => Act::Agent(id.clone()),
         To::File(p) if smooth_core::downloads::starts_something(p) => Act::Reveal(p.clone()),
         To::File(p) => Act::Url(p.clone()),
@@ -43,6 +44,9 @@ pub fn extra(sh: &Shared, t: &Toast) -> Option<(String, &'static str, Act, f32)>
 /// Who it is from, or the file or the colour it is about.
 pub fn face(ui: &mut Ui, t: &Toast, r: Rect) {
     let n = &t.note;
+    if matches!(t.to, To::Message(_)) {
+        return ui.p.icon(g::BELL, r, 20.0, ui.c.accent);
+    }
     if let To::File(p) = &t.to {
         return ui.picture(&IconRef::File(p.clone()), r.center(32.0, 32.0));
     }
@@ -56,6 +60,9 @@ pub fn face(ui: &mut Ui, t: &Toast, r: Rect) {
 
 pub fn size(st: &State, sh: &Shared) -> (f32, f32) {
     let toast = st.reply.as_ref().or(st.toast.as_ref());
+    if toast.is_some_and(|t| matches!(t.to, To::Message(_))) {
+        return (W, 62.0 + ROW);
+    }
     if let Some(t) = toast.filter(|t| !t.note.controls.empty()) {
         return (W, 62.0 + height(&t.note));
     }
@@ -66,7 +73,7 @@ pub fn size(st: &State, sh: &Shared) -> (f32, f32) {
 pub fn draw(ui: &mut Ui) {
     let (st, c, a) = (ui.st, ui.c, ui.p.area());
     let Some(t) = st.reply.as_ref().or(st.toast.as_ref()) else { return };
-    if !t.note.controls.empty() {
+    if matches!(t.to, To::Message(_)) || !t.note.controls.empty() {
         return interactive(ui, t);
     }
     let n = &t.note;
@@ -90,7 +97,7 @@ pub fn draw(ui: &mut Ui) {
 use smooth_core::toast::Action;
 use smooth_platform::notify::Note;
 
-const ROW: f32 = 39.0;
+pub(super) const ROW: f32 = 39.0;
 
 /// 让单个回复按钮和输入框共用一行。
 fn inline(n: &Note) -> bool {
@@ -114,7 +121,15 @@ pub(super) fn interactive(ui: &mut Ui, t: &Toast) {
     ui.headline(if n.title.is_empty() { &n.app } else { &n.title }, n.source.as_deref(), rect(60.0, 10.0, a.w - 104.0, 20.0), 13.5);
     ui.text(&n.body.replace('\n', " · "), rect(60.0, 30.0, a.w - 104.0, 20.0), 12.5, 400, c.dim);
     ui.icon_button(rect(a.w - 40.0, 15.0, 28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-    controls(ui, n, rect(14.0, 62.0, a.w - 28.0, height(n)));
+    if let To::Message(id) = t.to {
+        use crate::message_tasks::Command;
+        let buttons = rect(14.0, 62.0, a.w - 28.0, 29.0).columns(3, 6.0);
+        ui.button(buttons[0], Some(g::CHECK), "已完成", Kind::Normal, Act::Message(Command::Toggle(id)));
+        ui.button(buttons[1], None, "稍后提醒", Kind::Normal, Act::Message(Command::Snooze(id))).tip = Some("15 分钟后提醒".into());
+        ui.button(buttons[2], None, "查看", Kind::Normal, Act::Message(Command::Show(id)));
+    } else {
+        controls(ui, n, rect(14.0, 62.0, a.w - 28.0, height(n)));
+    }
 }
 
 pub(super) fn controls(ui: &mut Ui, n: &Note, mut area: Rect) {

@@ -335,6 +335,30 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             }
             rows
         }
+        Menu::Message(target) => {
+            use crate::message_tasks::{Command, Target, DELAYS};
+            let mut v = Vec::new();
+            let new = matches!(target, Target::New(..));
+            if new {
+                v.push(says(QUESTION, "转为待办".into()));
+            }
+            let mut choices = DELAYS;
+            if new {
+                choices.sort_by_key(|(d, _)| *d != st.messages.last);
+            }
+            for (delay, label) in choices {
+                let glyph = if new && delay == st.messages.last { g::CHECK } else { g::CLOCK };
+                v.push(i(glyph, label, Act::Message(Command::Schedule(*target, delay))));
+            }
+            if let Target::New(id, _) = target {
+                if let Some(n) = st.note(*id).filter(|n| !n.aumid.is_empty()) {
+                    v.push(None);
+                    v.extend(items(st, ctx, &Menu::Sender(st.sender(n), false)));
+                }
+            }
+            v
+        }
+        Menu::RemoveMessage(id) => vec![bad(g::CLOSE, "删除待办并取消提醒", Act::Message(crate::message_tasks::Command::Remove(*id)))],
         Menu::Sender(id, flash) => {
             let mut v = vec![i(if st.cfg.alerts.muted.contains(id) { g::CHECK } else { g::MUTE }, &tr("Keep {} quiet").replace("{}", &st.app_name(id)), Act::Hush(id.clone(), false))];
             if *flash {

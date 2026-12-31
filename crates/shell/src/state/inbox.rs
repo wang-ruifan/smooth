@@ -20,7 +20,7 @@ impl State {
         matches!(self.local_notes.get(&n.id), Some(LocalNote::Saved(_) | LocalNote::Archived)) && (n.aumid.eq_ignore_ascii_case(dingtalk::AUMID) || self.app(&n.aumid).is_some_and(dingtalk::launcher))
     }
 
-    fn windows_id(&self, id: u32) -> Option<u32> {
+    pub(crate) fn windows_id(&self, id: u32) -> Option<u32> {
         match self.local_notes.get(&id) {
             None => Some(id),
             Some(LocalNote::Saved(original)) => Some(*original),
@@ -60,7 +60,7 @@ impl State {
     }
 
     /// 分配临时编号，等 Windows 确认原通知仍有效再恢复按钮。
-    pub fn resume_history(&mut self) {
+    pub fn resume_history(&mut self) -> bool {
         self.drop_local_notes();
         let mut live = std::mem::take(&mut self.notes);
         let used = live.iter().map(|n| n.id).collect();
@@ -83,9 +83,11 @@ impl State {
             });
         }
         if !live.is_empty() {
-            self.merge_notes(&mut live, &mut Vec::new());
+            let changed = self.merge_notes(&mut live, &mut Vec::new());
             self.notes = live;
+            return changed;
         }
+        false
     }
 
     fn same_delivery(&self, app: &Note, system: &Note) -> bool {
@@ -124,7 +126,8 @@ impl State {
     }
 
     /// 保留未处理的消息，让失效的系统按钮随原通知一起过期。
-    pub fn merge_notes(&mut self, live: &mut Vec<Note>, fresh: &mut Vec<u32>) {
+    pub fn merge_notes(&mut self, live: &mut Vec<Note>, fresh: &mut Vec<u32>) -> bool {
+        let mut changed = false;
         // 仅在首次读取时核对，后续快照会省略本次运行中已清除的通知。
         if std::mem::take(&mut self.first_note_scan) {
             self.history.dismissed.retain(|(id, at, app)| live.iter().any(|n| n.id == *id && n.at == *at && n.aumid == *app));
@@ -169,6 +172,7 @@ impl State {
                 }
                 Some(LocalNote::Archived | LocalNote::Balloon | LocalNote::DingTalk(_)) => {
                     if let Some(n) = live.iter_mut().find(|n| (matches!(origin, Some(LocalNote::Archived)) || fresh.contains(&n.id)) && !paired.contains(&n.id) && self.same_delivery(&old, n)) {
+                        changed |= self.bind_message(&old, n);
                         n.tray = old.tray.take();
                         paired.insert(n.id);
                         self.local_notes.remove(&old.id);
@@ -189,6 +193,7 @@ impl State {
         fresh.retain(|id| !paired.contains(id));
         live.extend(saved);
         live.sort_by_key(|n| std::cmp::Reverse(n.at));
+        changed
     }
 
     /// 找到点击送达前已从 Windows 消失的那条消息。

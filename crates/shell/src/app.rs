@@ -58,6 +58,7 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
 /// Things that happen at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
+    MessageDue,
     Minute,
     Second,
     /// The next second on the clock of the bar.
@@ -168,6 +169,7 @@ const LOOK: u64 = 6 * 60 * 60_000;
 const CUSTOM_LOOK: u64 = 5 * 60_000;
 
 const CONFIG: &str = "config.toml";
+const MESSAGES: &str = "message-tasks.dat";
 const TODOS: &str = "todos.json";
 const OWN: &str = "events.json";
 const STASH: &str = "stash.json";
@@ -192,6 +194,7 @@ struct AgentsOf {
 pub struct Unsaved {
     pub config: bool,
     pub todos: bool,
+    pub messages: bool,
     pub own: bool,
     pub stash: bool,
     pub notifications: bool,
@@ -488,6 +491,7 @@ impl App {
         let mut st = State::new(cfg, look);
         st.user = util::user_name();
         st.todos = store::load(&file(TODOS));
+        st.messages = store::load_with(&file(MESSAGES), vault::unseal_private);
         st.own = store::load(&file(OWN));
         st.stash = store::load_with(&file(STASH), vault::unseal);
         st.load_history(store::load_with(&file(NOTIFICATIONS), vault::unseal_private));
@@ -990,7 +994,9 @@ impl App {
     fn tick(&mut self, t: Tick) {
         match t {
             Tick::StartGroup => self.arm_start_group(),
+            Tick::MessageDue => self.remind_message(),
             Tick::Minute => {
+                self.after(Tick::MessageDue, 500);
                 let was = std::mem::replace(&mut self.st.now, util::local_now());
                 let was_day = was.div_euclid(86_400);
                 self.remind(was);
@@ -1826,6 +1832,7 @@ impl App {
             }
             Msg::DingTalk(popup, note) => self.dingtalk(popup, *note),
             Msg::ShowDingTalk => self.show_dingtalk(),
+            Msg::MessageUnavailable(id) => self.show_message(id, None),
             Msg::Windows(wins::Change::Bubble(h)) => {
                 self.bubble.0 = h;
                 if self.bubble.1.window(Instant::now()) {
@@ -3208,7 +3215,7 @@ impl App {
             notify::Event::Denied => self.st.notes_denied = true,
             notify::Event::All(mut v, mut new) => {
                 self.st.notes_denied = false;
-                self.st.merge_notes(&mut v, &mut new);
+                self.unsaved.messages |= self.st.merge_notes(&mut v, &mut new);
                 let same = |old: &notify::Note| v.iter().any(|new| old.same_notification(new));
                 if self.st.reply.as_ref().is_some_and(|t| !same(&t.note)) {
                     self.close(true);
@@ -3774,6 +3781,27 @@ impl App {
         }
     }
 
+    fn remind_message(&mut self) {
+        let now = util::now();
+        let Some(next) = self.st.messages.items.iter().filter_map(|t| t.due).min() else { return };
+        if next > now {
+            self.after(Tick::MessageDue, (next - now).min(60) as u64 * 1000);
+            return;
+        }
+        if !self.visible || self.game || self.st.toast.is_some() || self.st.reply.is_some() || !self.st.cfg.alerts.in_pill || self.quiet() {
+            self.after(Tick::MessageDue, 10_000);
+            return;
+        }
+        if let Some((id, sender, text)) = self.st.take_reminder(now) {
+            self.say_long(&sender, &text, To::Message(id));
+            self.unsaved.messages = true;
+            self.save();
+            self.after(Tick::MessageDue, 21_000);
+        } else {
+            self.after(Tick::MessageDue, 10_000);
+        }
+    }
+
     /// Tell about what will begin, for whoever wants that.
     fn remind(&mut self, last: i64) {
         let (st, before) = (&self.st, self.st.cfg.home.remind_minutes * 60);
@@ -3916,7 +3944,7 @@ impl App {
             self.st.notes_denied = false;
         }
         if !was.home.notifications && now.home.notifications {
-            self.st.resume_history();
+            self.unsaved.messages |= self.st.resume_history();
             self.notes_changed();
         }
         self.banners();
@@ -4017,6 +4045,9 @@ impl App {
         if u.config {
             ok &= st.cfg.text().and_then(|t| to.write(file(CONFIG), t.into_bytes(), Ok)).is_ok();
         }
+        if u.messages {
+            ok &= serde_json::to_vec(&st.messages).is_ok_and(|b| to.write(file(MESSAGES), b, vault::seal_private).is_ok());
+        }
         if u.todos {
             ok &= to.save(file(TODOS), &st.todos).is_ok();
         }
@@ -4046,6 +4077,7 @@ impl App {
         let u = &mut self.unsaved;
         match path.file_name().and_then(|n| n.to_str()) {
             Some(CONFIG) => u.config = true,
+            Some(MESSAGES) => u.messages = true,
             Some(TODOS) => u.todos = true,
             Some(OWN) => u.own = true,
             Some(STASH) => u.stash = true,
