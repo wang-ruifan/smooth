@@ -97,6 +97,7 @@ pub enum Tick {
     Land,
     /// What is being dragged hangs straight again.
     Level,
+    AppEscape,
     /// A list has stopped, so readers of the screen can be told where everything is now.
     Rested,
     /// Icons that blinked may have stopped.
@@ -1100,6 +1101,7 @@ impl App {
             Tick::Paste => self.go_on_pasting(),
             Tick::Land => self.land(),
             Tick::Level => self.level(),
+            Tick::AppEscape => self.check_app_escape(),
             Tick::Rested => crate::uia::publish(self),
             Tick::Windows => {
                 self.windows();
@@ -2317,6 +2319,9 @@ impl App {
         self.after(Tick::Display, 2000);
     }
     pub fn start_over(&mut self) {
+        if matches!(self.grab, crate::input::Grab::App(..)) {
+            self.let_go();
+        }
         self.end_peek();
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
         self.st.keys = None;

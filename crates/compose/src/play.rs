@@ -83,6 +83,70 @@ pub fn hop(v: &Visual, to: (f32, f32), time: Duration) -> Result<()> {
     move_through(wide, &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(high, &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }
+/// 从合成器当前值过渡，允许快速反向拖动。
+fn track(v: &impl Interface, name: &HSTRING, time: Duration, keys: &[(f32, f32)]) -> Result<()> {
+    let o: CompositionObject = v.cast()?;
+    let c = o.Compositor()?;
+    let a = c.CreateScalarKeyFrameAnimation()?;
+    let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.24, Y: 0.55 }, Vector2 { X: 0.36, Y: 1.0 })?;
+    for &(t, value) in keys {
+        a.InsertKeyFrameWithEasingFunction(t, value, &ease)?;
+    }
+    a.SetDuration(span(time))?;
+    o.StartAnimation(name, &a)
+}
+
+/// 移动图标外层，让内层独立处理抬起和按压。
+pub fn slide_icon(holder: &ContainerVisual, x: f32, y: f32, time: Duration) -> Result<()> {
+    if time.is_zero() {
+        return crate::parts::glide(holder, x, y, None);
+    }
+    track(holder, h!("Offset.X"), time, &[(1.0, x)])?;
+    track(holder, h!("Offset.Y"), time, &[(1.0, y)])
+}
+
+/// 沿任务栏法线抬起图标，用原图透明度生成阴影。
+pub fn lift_icon(l: &crate::Layer, up: (f32, f32), time: Duration, lifting: bool, bounce: bool) -> Result<()> {
+    let v = &l.visual;
+    let (axis, high, wide, by) = if up.0 != 0.0 {
+        (h!("Offset.X"), h!("Scale.X"), h!("Scale.Y"), up.0)
+    } else {
+        (h!("Offset.Y"), h!("Scale.Y"), h!("Scale.X"), up.1)
+    };
+    if time.is_zero() {
+        v.SetShadow(None)?;
+        go(v, axis, None, 0.0, None, Duration::ZERO)?;
+        return scale(v, None, 1.0, None, Duration::ZERO);
+    }
+    let shadow = match v.Shadow().and_then(|s| s.cast::<DropShadow>()) {
+        Ok(s) => s,
+        Err(_) => {
+            let s = v.Compositor()?.CreateDropShadow()?;
+            s.SetMask(l.brush())?;
+            s.SetOpacity(0.0)?;
+            s.SetBlurRadius(0.0)?;
+            v.SetShadow(&s)?;
+            s
+        }
+    };
+    shadow.SetOffset(Vector3 { X: -up.0 * 0.46, Y: -up.1 * 0.46, Z: 0.0 })?;
+    track(&shadow, h!("Opacity"), time, &[(1.0, if lifting { 0.34 } else { 0.0 })])?;
+    track(&shadow, h!("BlurRadius"), time, &[(1.0, if lifting { by.abs() } else { 0.0 })])?;
+    if lifting {
+        track(v, axis, time, &[(1.0, by)])?;
+        track(v, wide, time, &[(1.0, 1.14)])?;
+        track(v, high, time, &[(1.0, 1.14)])
+    } else if bounce {
+        track(v, axis, time, &[(0.60, 0.0), (0.78, by * 0.085), (1.0, 0.0)])?;
+        track(v, wide, time, &[(0.61, 1.018), (0.81, 0.996), (1.0, 1.0)])?;
+        track(v, high, time, &[(0.61, 0.967), (0.81, 1.008), (1.0, 1.0)])
+    } else {
+        track(v, axis, time, &[(1.0, 0.0)])?;
+        track(v, wide, time, &[(1.0, 1.0)])?;
+        track(v, high, time, &[(1.0, 1.0)])
+    }
+}
+
 /// Sink by about so many pixels, in one of the four directions, and come back up: what it stands for went away.
 pub fn dip(v: &Visual, to: (f32, f32), on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };

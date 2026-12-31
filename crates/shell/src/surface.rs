@@ -9,7 +9,6 @@ use smooth_compose::play;
 use smooth_compose::reading::reads_rtl;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
-use smooth_core::config::Edge;
 use smooth_core::date::Date;
 use smooth_core::start::{Target, Tile, Zone};
 use smooth_core::{rect, Rect};
@@ -31,6 +30,10 @@ pub struct Cx<'a> {
     pub ctx: Ctx,
     pub scale: f32,
     pub lens: &'a Lens,
+}
+
+fn drag_motion(cx: &Cx) -> Motion {
+    Motion { reduced: cx.motion.reduced || cx.st.saving(), ..cx.motion }
 }
 
 const TILE: f32 = 480.0;
@@ -609,7 +612,8 @@ pub struct Page {
     gone: Vec<(ContainerVisual, Visual, Instant)>,
     turned: bool,
     /// Follows the pointer, so it is not told where to be.
-    pub held: Option<String>,
+    held: Option<String>,
+    landing: Option<String>,
     pub out: Out,
 }
 
@@ -646,6 +650,7 @@ impl Page {
             gone: vec![],
             turned: false,
             held: None,
+            landing: None,
             out: Out::default(),
         })
     }
@@ -892,6 +897,8 @@ impl Page {
         let (long, deep) = edge.turn((self.size.w, self.size.h));
         let list = std::mem::take(&mut self.out.sprites);
         let first = self.sprites.is_empty();
+        let landing = self.landing.take();
+        let (_, shift, land) = drag_motion(cx).app_drag();
         let mut old = std::mem::take(&mut self.sprites);
         for s in &list {
             let r = px(s.r, k);
@@ -954,7 +961,13 @@ impl Page {
                             cx.lens.attach(&holder.cast()?, 92.0 * k, cx.st.cfg.bar.grows(), edge.upright())?;
                         }
                     }
-                    if self.held.as_deref() != Some(&s.key) {
+                    if landing.as_ref() == Some(&s.key) {
+                        play::slide_icon(holder, r.x, r.y, land)?;
+                    } else if s.magnify && !fresh {
+                        if self.held.as_ref() != Some(&s.key) && live.sprite.r != s.r {
+                            play::slide_icon(holder, r.x, r.y, shift)?;
+                        }
+                    } else if self.held.as_deref() != Some(&s.key) {
                         glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
                     }
                     if fresh && !first {
@@ -999,14 +1012,34 @@ impl Page {
         Ok(())
     }
     /// Hold a sprite under the pointer, in front of the others. `at`: where along the bar its middle is.
-    pub fn carry(&mut self, edge: Edge, key: &str, at: f32, k: f32) -> Result<()> {
-        if self.held.as_deref() != Some(key) {
+    pub fn carry(&mut self, cx: &Cx, key: &str, at: f32) -> Result<()> {
+        let (edge, k) = (cx.st.cfg.bar.edge, cx.scale);
+        let start = self.held.as_deref() != Some(key);
+        if start {
+            self.landing = None;
             self.held = Some(key.into());
             self.raise_held()?;
         }
         if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
             let r = edge.slide(s.r, at - edge.turn((s.r.w, s.r.h)).0 / 2.0);
-            glide(&l.0, (r.x * k).round(), (r.y * k).round(), None)?;
+            let pos = Vector3 { X: (r.x * k).round(), Y: (r.y * k).round(), Z: 0.0 };
+            if start {
+                glide(&l.0, pos.X, pos.Y, None)?;
+                play::lift_icon(&l.1, edge.inward(12.0 * k), drag_motion(cx).app_drag().0, true, false)?;
+            } else {
+                l.0.SetOffset(pos)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 等待下一次布局给出最终插槽。
+    pub fn release_icon(&mut self, cx: &Cx, commit: bool) -> Result<()> {
+        self.landing = self.held.take();
+        if let Some((_, l)) = self.landing.as_ref().and_then(|key| self.sprites.get(key)?.pic.as_ref()) {
+            let motion = drag_motion(cx);
+            let bounce = commit && motion.style == smooth_motion::Style::Springy;
+            play::lift_icon(l, cx.st.cfg.bar.edge.inward(12.0 * cx.scale), motion.app_drag().2, false, bounce)?;
         }
         Ok(())
     }
@@ -1547,6 +1580,51 @@ mod tests {
         let (gap, style) = draw(&st);
         assert_ne!(layer, gap);
         assert_eq!(style.sung, 0);
+    }
+
+    #[test]
+    fn app_drag_reuses_icon_and_shadow_on_all_edges() {
+        use crate::ui::tests::{screen, state, Easel};
+        use smooth_core::config::{Edge, Saving};
+        let easel = Easel::new();
+        let gfx = &easel.gfx;
+        let lens = Lens::new(gfx).unwrap();
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+            let mut st = state();
+            st.cfg.bar.edge = edge;
+            st.cfg.look.saving = Saving::Never;
+            let mut cx = Cx { gfx, st: &st, motion: Motion::default(), ctx: screen(1080.0), scale: 1.25, lens: &lens };
+            let (lift, shift, land) = drag_motion(&cx).app_drag();
+            assert_eq!([lift, shift, land].map(|t| (t.as_secs_f32() * 1000.0).round() as u32), [165, 240, 310]);
+            let glass = Glass::new(gfx, (640.0, 900.0)).unwrap();
+            let mut page = Page::new(&cx, &glass).unwrap();
+            let r = rect(10.0, 10.0, 28.0, 28.0);
+            page.out.sprites.push(Sprite { key: "a".into(), r, draw: Drawn::Letter("A".into()), badge: None, magnify: true });
+            page.sprites(&cx).unwrap();
+            page.carry(&cx, "a", 48.0).unwrap();
+            let (holder, icon) = page.sprites["a"].pic.as_ref().unwrap();
+            let (holder, icon) = (holder.clone(), icon.visual.clone());
+            let shadow = icon.Shadow().unwrap();
+            page.carry(&cx, "a", 94.0).unwrap();
+            let p = holder.Offset().unwrap();
+            assert_eq!(edge.turn((p.X, p.Y)), (100.0, 13.0));
+            assert_eq!(icon.Shadow().unwrap(), shadow);
+            page.release_icon(&cx, true).unwrap();
+            page.sprites(&cx).unwrap();
+            assert!(page.held.is_none() && page.landing.is_none());
+            assert_eq!(page.sprites["a"].pic.as_ref().unwrap().1.visual, icon);
+            cx.motion.reduced = true;
+            page.carry(&cx, "a", 68.0).unwrap();
+            assert!(icon.Shadow().is_err());
+            page.release_icon(&cx, false).unwrap();
+            page.sprites(&cx).unwrap();
+            let p = holder.Offset().unwrap();
+            assert_eq!((p.X, p.Y), (13.0, 13.0));
+            let mut saver = state();
+            saver.cfg.look.saving = Saving::Always;
+            let saving = Cx { st: &saver, motion: Motion::default(), ..cx };
+            assert_eq!(drag_motion(&saving).app_drag(), (Duration::ZERO, Duration::ZERO, Duration::ZERO));
+        }
     }
 
     #[test]

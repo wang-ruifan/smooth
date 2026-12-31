@@ -183,6 +183,10 @@ impl Motion {
     pub fn follow(&self) -> Option<Spring> {
         self.spring(22.0, 0.82)
     }
+    /// 控制任务栏图标抬起、让位和落位的时长。
+    pub fn app_drag(&self) -> (Duration, Duration, Duration) {
+        (self.time(165.0), self.time(240.0), self.time(310.0))
+    }
     /// One line of a song giving way to the next: slow enough to be seen, done long before the one after it.
     pub fn verse(&self) -> (Option<Spring>, Duration) {
         (self.spring(11.0, 0.85), self.time(240.0))

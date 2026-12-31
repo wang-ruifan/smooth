@@ -52,7 +52,7 @@ pub enum Grab {
     /// A list by the mark at its edge, and how far down the mark.
     Scroll(Slot, f32),
     /// An app being moved along the bar, by its picture.
-    App(String, isize),
+    App(String, isize, Vec<String>),
     /// A tile of Start, and its picture once it moves.
     Start {
         win: isize,
@@ -126,6 +126,17 @@ const TAKE_DRAG: f32 = 6.0;
 const WINDOW_DRAG: f32 = 14.0;
 /// How long the pill shows the volume or the brightness.
 const LEVEL: Duration = Duration::from_millis(1500);
+
+/// 保留拖动期间新开的应用，跳过已关闭的应用。
+fn restore_app_order(st: &mut State, original: Vec<String>) {
+    let remaining: Vec<_> = original.into_iter().filter(|id| st.order.contains(id)).collect();
+    st.order = smooth_core::layout::reorder(&st.order, &remaining);
+    sort_app_tasks(st);
+}
+
+fn sort_app_tasks(st: &mut State) {
+    st.tasks.sort_by_cached_key(|task| st.order.iter().position(|id| id == &task.id).unwrap_or(usize::MAX));
+}
 
 impl App {
     fn index(&self, win: isize) -> Option<usize> {
@@ -235,7 +246,10 @@ impl App {
                         let place = *place;
                         self.hide_tip();
                         self.feel(n, Slot::Bar(Island::Apps), place, None);
-                        self.grab = Grab::App(key, h);
+                        self.point(n, None);
+                        util::pressed(VK_ESCAPE);
+                        self.grab = Grab::App(key, h, self.st.order.clone());
+                        self.after(Tick::AppEscape, 32);
                         self.drag_app(n, at);
                     }
                     (slot, Some(key)) if far > APP_DRAG && *slot != Slot::Bar(Island::Apps) && !self.st.cfg.bar.locked => {
@@ -796,7 +810,11 @@ impl App {
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         // A fast drag can arrive as a press and a release without an intervening move.
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
+        if matches!(self.grab, Grab::App(..)) && util::pressed(VK_ESCAPE) {
+            win::capture(None);
+            return self.let_go();
+        }
+        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::App(..) | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. } | Grab::Press { drag: Some(_), slot: Slot::Bar(Island::Apps), button: Button::Left, .. }) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -862,7 +880,7 @@ impl App {
                 self.feel(n, slot, place, None);
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
-            Grab::App(id, _) => self.drop_app(n, &id),
+            Grab::App(..) => self.drop_app(n, true),
             Grab::Start { win, .. } => {
                 self.cancel(Tick::StartGroup);
                 self.dirty |= topic::SEARCH;
@@ -897,9 +915,11 @@ impl App {
                 }
             }
             Grab::Slide(s, ..) => self.slide_end(&s),
-            Grab::App(id, win) => {
+            Grab::App(_, win, original) => {
+                restore_app_order(&mut self.st, original);
+                self.dirty |= topic::APPS;
                 if let Some(n) = self.index(win) {
-                    self.drop_app(n, &id);
+                    self.drop_app(n, false);
                 }
             }
             Grab::Start { win, .. } => {
@@ -1046,34 +1066,50 @@ impl App {
     }
 
     /// `x`: where along the bar the pointer is, also for the two after this.
+    /// 检查未获取键盘焦点时的取消操作。
+    pub fn check_app_escape(&mut self) {
+        if matches!(self.grab, Grab::App(..)) {
+            if util::pressed(VK_ESCAPE) {
+                win::capture(None);
+                self.let_go();
+            } else {
+                self.after(Tick::AppEscape, 32);
+            }
+        }
+    }
+
     fn drag_app(&mut self, n: usize, x: f32) {
-        let Grab::App(key, _) = &self.grab else { return };
-        let key = key.clone();
-        let (scale, edge) = (self.screens[n].scale, self.screens[n].edge);
+        let Grab::App(key, _, _) = &self.grab else { return };
+        let edge = self.screens[n].edge;
         let Some(s) = self.screens[n].surface(Slot::Bar(Island::Apps)) else { return };
         let start = edge.turn((s.rect.x, s.rect.y)).0;
         // In the order of the icons, which can be from right to left.
         let way = if crate::layout::mirrored(&self.st) { -1.0 } else { 1.0 };
         let all: Vec<_> = s.page.out.spots.iter().filter_map(|p| Some((p, p.drag.as_ref()?, p.act.app()?))).collect();
-        let Some(from) = all.iter().position(|c| *c.1 == key) else { return };
-        let centres: Vec<(String, f32)> = all.iter().map(|(p, _, id)| (id.to_string(), way * (edge.turn(p.r.center_point()).0 + start))).collect();
+        let Some(from) = all.iter().position(|c| c.1 == key) else { return };
+        let centres: Vec<_> = all.iter().map(|(p, _, _)| way * (edge.turn(p.r.center_point()).0 + start)).collect();
         // Not over the Start button or another island.
-        let at = way * (way * x).clamp(centres[0].1, centres[centres.len() - 1].1) - start;
-        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.carry(edge, &key, at, scale));
+        let at = way * (way * x).clamp(centres[0], centres[centres.len() - 1]) - start;
         // The others make room.
-        let to = drop_index(&centres.iter().map(|c| c.1).collect::<Vec<_>>(), from, way * x);
+        let to = drop_index(&centres, from, way * x);
         // The windows of an app stay together.
-        if centres[to].0 != centres[from].0 {
-            let place = |st: &State, k: &str| st.order.iter().position(|o| o == k);
-            if let (Some(a), Some(b)) = (place(&self.st, &centres[from].0), place(&self.st, &centres[to].0)) {
-                move_item(&mut self.st.order, a, b);
-                self.windows();
-            }
+        let place = |i: usize| self.st.order.iter().position(|o| o == all[i].2);
+        let swap = (all[to].2 != all[from].2).then(|| place(from).zip(place(to))).flatten();
+        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.carry(cx, key, at));
+        // 跳过布局刷新前重复收到的跨越事件。
+        if let Some((a, b)) = swap.filter(|(a, b)| a.cmp(b) == from.cmp(&to)) {
+            move_item(&mut self.st.order, a, b);
+            sort_app_tasks(&mut self.st);
+            self.dirty |= topic::APPS;
         }
     }
-    fn drop_app(&mut self, n: usize, _id: &str) {
-        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.held = None);
+    fn drop_app(&mut self, n: usize, commit: bool) {
+        self.cancel(Tick::AppEscape);
+        let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |cx, s| s.page.release_icon(cx, commit));
         self.dirty |= topic::APPS;
+        if !commit {
+            return;
+        }
         let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
         if pins != self.st.pins() {
             self.set(|c| c.bar.pins = Some(pins));
@@ -1480,7 +1516,7 @@ impl App {
     fn key_down(&mut self, k: u16) {
         let k = VIRTUAL_KEY(k);
         self.key_used = false;
-        if matches!(self.grab, Grab::Start { .. }) {
+        if matches!(self.grab, Grab::Start { .. } | Grab::App(..)) {
             self.key_used = true;
             if k == VK_ESCAPE {
                 win::capture(None);
@@ -2476,6 +2512,26 @@ fn pointer_moved(origin: &mut Option<(i32, i32)>, at: (i32, i32)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancel_app_drag_restores_groups_and_keeps_new_windows() {
+        let mut st = crate::ui::tests::state();
+        let pins = vec!["a".into(), "b".into()];
+        let windows = [(1, "c".into()), (2, "c".into()), (3, "d".into())];
+        st.order = vec!["a".into(), "c".into(), "b".into(), "d".into()];
+        st.tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &windows, &[]);
+        let original = st.order.clone();
+        move_item(&mut st.order, 0, 2);
+        sort_app_tasks(&mut st);
+        assert_eq!(st.tasks[0].windows, [1, 2]);
+        assert_eq!(st.tasks[2].id, "a");
+        let now = [(1, "c".into()), (2, "c".into()), (4, "e".into())];
+        st.tasks = smooth_core::tasks::arrange(&mut st.order, &pins, &now, &[]);
+        restore_app_order(&mut st, original);
+        assert_eq!(st.order, ["a", "c", "b", "e"]);
+        assert_eq!(st.tasks[1].windows, [1, 2]);
+        assert!(st.tasks[0].pinned && st.tasks[2].pinned);
+    }
 
     #[test]
     fn a_whole_window_shows_after_a_rest_and_changes_at_once() {

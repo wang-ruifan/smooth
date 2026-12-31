@@ -1,4 +1,7 @@
 [
+  { "feature": "任务栏应用拖动排序", "file": "crates/shell/src/surface.rs", "contains": "app_drag_reuses_icon_and_shadow_on_all_edges" },
+  { "feature": "任务栏应用拖动排序", "file": "crates/shell/src/input.rs", "contains": "cancel_app_drag_restores_groups_and_keeps_new_windows" },
+  { "feature": "任务栏应用拖动排序", "file": "crates/compose/src/play.rs", "contains": "pub fn lift_icon(" },
   { "feature": "声音方案", "file": "crates/platform/src/homepod/mod.rs", "contains": "profile_confirmation_requires_current_settled_revision_after_probe" },
   { "feature": "声音方案", "file": "crates/shell/src/views/homepod/motion.rs", "contains": "latest_profile_ignores_stale_success_and_failure_even_for_same_name" },
   { "feature": "声音方案", "file": "crates/shell/src/views/homepod/motion.rs", "contains": "profile_motion_retargets_without_jumps_and_keeps_manual_volume_direct" },
